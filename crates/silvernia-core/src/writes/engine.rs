@@ -1757,6 +1757,19 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
             Err(e) => mods_err(&e),
         };
     }
+    // Go.acquire parity (Electron tI P()): with hot reload live and the game
+    // running, toggle and non-replace imports take the operation lock so two
+    // concurrent write operations can't interleave. Transient — released on drop.
+    let import_no_replace = matches!(action, "folder" | "archive" | "files")
+        && args.get("onExists").and_then(|v| v.as_str()) != Some("replace");
+    let _op_lock = if hot && running && (action == "toggle" || import_no_replace) {
+        match super::gfx::orch::GameLock::acquire(&layout.bin_dir) {
+            Ok(l) => Some(l),
+            Err(e) => return e.envelope(),
+        }
+    } else {
+        None
+    };
     // shell-open actions: openGameMods / openGroup / open — mkdir then host open.
     if action == "openGameMods" || action == "openGroup" || action == "open" {
         let folder = args.get("folder").and_then(|v| v.as_str()).unwrap_or("");

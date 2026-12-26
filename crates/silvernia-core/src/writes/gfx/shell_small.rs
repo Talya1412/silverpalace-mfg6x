@@ -416,7 +416,8 @@ pub fn proxy_dll_set(env: &WriteEnv, mode: &str) -> Value {
 // ---------- gemini-key / app-update-prefs (silver shell wiring, verbatim) ----------
 
 fn sentinel_err(msg: &str) -> Value {
-    json!({"__spInvokeError": format!("Error: {}", msg)})
+    // qS catches plain Errors and resolves with the io envelope (zh == en == message).
+    json!({"ok": false, "error": {"code": "io", "message": {"zh": msg, "en": msg}}})
 }
 
 /// `silver:gemini-key-set`: plain-text key file in userData; empty clears.

@@ -34,6 +34,39 @@ const LOCAL_CFG = (() => {
   }
 })();
 const SC = { ...LOCAL_CFG, ...JSON.parse(fs.readFileSync(scenarioPath, 'utf8')) };
+
+// harness safety gate (lead item e): the electron test copy must carry the system
+// neutralisations — without them scenarios would spawn real UAC/powershell, browser
+// and explorer windows, or hit the real GitHub API. Refuse to start if any marker
+// is missing from the asar the electronExe actually loads.
+{
+  const exe = SC.electronExe || '';
+  const asarPath = require('path').join(require('path').dirname(exe), 'resources', 'app.asar');
+  const MUST = [
+    ['powershell-async-neut', 'cb(null)})("powershell.exe"'],
+    ['powershell-sync-neut', '(()=>"")("powershell.exe"'],
+    ['gh-offline-neut', 'gh offline'],
+    ['fltmc-neut', 'Error("neut")'],
+    ['documents-sandbox', 'SP_DOCUMENTS_DIR'],
+  ];
+  const MUSTNOT = [
+    ['openExternal-unneutralised', 'm.shell.openExternal'],
+    ['openPath-unneutralised', 'm.shell.openPath'],
+    ['powershell-async-original', 'uA.execFile("powershell.exe"'],
+  ];
+  try {
+    const data = fs.readFileSync(asarPath);
+    const missing = MUST.filter(([, t]) => !data.includes(t)).map(([n]) => n);
+    const present = MUSTNOT.filter(([, t]) => data.includes(t)).map(([n]) => n);
+    if (missing.length || present.length) {
+      console.error('WRITE-HARNESS ABORT: electron test copy is not safely neutralised — missing: ' + (missing.join(',') || 'none') + '; unneutralised: ' + (present.join(',') || 'none') + '. Regenerate with mktest.py + pack.py.');
+      process.exit(2);
+    }
+  } catch (e) {
+    console.error('WRITE-HARNESS ABORT: cannot read electron asar at ' + asarPath + ': ' + String(e).slice(0, 120));
+    process.exit(2);
+  }
+}
 if (!SC.workDir && SC.workRoot && SC.name) SC.workDir = path.join(SC.workRoot, SC.name);
 
 const playwrightPath = path.join(process.env.APPDATA, 'npm/node_modules/@playwright/cli/node_modules/playwright-core');
@@ -733,8 +766,15 @@ async function main() {
       { channel: SC.channel, args: effArgs, repeat: SC.repeat || 1 }
     );
     await new Promise((r) => setTimeout(r, 1200));
-    const events = await page.evaluate(() => window.__spEvents || []);
-    return { result, events };
+    try {
+      const events = await page.evaluate(() => window.__spEvents || []);
+      return { result, events };
+    } catch (e) {
+      if (SC.expectQuit && /Target.*(closed|destroyed)|browser has been closed/i.test(String(e))) {
+        return { result, events: [], quit: true };
+      }
+      throw e;
+    }
   };
 
   // pre-invocations (setup writes whose results are not part of the measured diff)
@@ -845,11 +885,24 @@ async function main() {
   const stampProfile0 = fixtureStamp(SC.fixtureProfile);
   const stampGame0 = fixtureStamp(SC.fixtureGame);
 
+  // expectQuit: relaunch-admin & co really quit the electron app 150ms after the
+  // invoke returns; the rust RecordingHost only records the quit. Capture whatever
+  // the invoke managed to return and tolerate the target dying mid-capture.
+  const invokeTolerant = async (page, port, copyRoot) => {
+    try {
+      return await invoke(page, port, copyRoot);
+    } catch (e) {
+      if (SC.expectQuit && /Target.*(closed|destroyed)|browser has been closed/i.test(String(e))) {
+        return { result: [{ ok: true, value: '<QUIT-BEFORE-RESULT>' }], events: [], quit: true };
+      }
+      throw e;
+    }
+  };
   log('invoking in electron (copy1)');
-  const r1 = await invoke(side1.page, port1, c1);
+  const r1 = await invokeTolerant(side1.page, port1, c1);
   report.sides.electron = { ...r1, treeBefore: report.sides.electron.treeBefore };
   log('invoking in tauri (copy2)');
-  const r2 = await invoke(side2.page, port2, c2);
+  const r2 = await invokeTolerant(side2.page, port2, c2);
   report.sides.tauri = { ...r2, treeBefore: report.sides.tauri.treeBefore };
 
   // shut both down before tree diff (flush writes): kill the tracked children
