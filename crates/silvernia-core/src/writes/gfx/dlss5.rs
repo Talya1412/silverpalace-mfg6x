@@ -264,6 +264,13 @@ pub trait PackStore {
     fn extract(&self, component: &str, name: &str, dest: &Path) -> PR<()>;
 }
 
+pub fn missing_payload_texts(component: &str) -> (String, String) {
+    (
+        format!("缺少「{}」组件或组件文件不完整，请在「软件更新」页重新下载画质包。", component),
+        format!("Thành phần “{}” bị thiếu hoặc chưa đủ. Hãy tải lại gói GPU trong mục Cập nhật.", component),
+    )
+}
+
 fn missing_payload() -> P {
     P::new(
         "missing-payload",
@@ -866,12 +873,16 @@ impl<'a> Wh<'a> {
                 }
                 let id = format!("{:05}", c);
                 c += 1;
+                // shared-runtime files that already exist with identical
+                // content are `keep`: they are never backed up, copied or
+                // restored, and their record carries before:null — zt
+                // rejects keep entries with a before hash.
                 files.push(RecordFile {
                     id: id.clone(),
                     scope,
                     name,
                     sha256: d.sha256.clone(),
-                    before: before.clone(),
+                    before: if shared_same { None } else { before.clone() },
                     backup: if before.is_some() && !shared_same { format!("{}.bak", id) } else { String::new() },
                     keep: shared_same,
                     extra: Map::new(),
@@ -910,7 +921,10 @@ impl<'a> Wh<'a> {
             je(&journal, &state)?;
             for d in &files {
                 let target = ht(&d.scope, &d.name, dirs)?;
-                if ta(&target).as_deref() != d.before.as_deref() {
+                // keep entries are never written: their target is the
+                // pre-existing shared runtime file itself, so the before
+                // check does not apply to them.
+                if !d.keep && ta(&target).as_deref() != d.before.as_deref() {
                     return Err(P::new("conflict", "准备安装期间目标文件被修改。", "Tệp đích đã thay đổi trong lúc chuẩn bị cài đặt."));
                 }
                 if !d.keep {
@@ -938,18 +952,26 @@ impl<'a> Wh<'a> {
                     "Đã cài xong nhưng chưa dọn được thư mục tạm. Hãy giữ nguyên bản ghi cài đặt.",
                 ));
             }
-            if aa(&journal_path) {
-                if let Ok(mut jn) = zt(&journal_path, dirs) {
+            // Electron awaits zt/eo/ZA/Bs here: any failure in the rollback
+            // propagates INSTEAD of the original error, leaving the journal
+            // and every backup in place for a later recover().
+            let rollback = (|| -> PR<()> {
+                if aa(&journal_path) {
+                    let mut jn = zt(&journal_path, dirs)?;
                     if jn.status != "preparing" {
-                        let _ = eo(&jn, dirs, &state, true, log);
+                        eo(&jn, dirs, &state, true, log)?;
                     }
                     jn.status = "restored".into();
-                    let _ = write_record(&journal_path, &jn);
-                    let _ = bs(&jn, &state);
+                    write_record(&journal_path, &jn)?;
+                    bs(&jn, &state)?;
+                } else {
+                    let cleanup = Record { schema_version: 3, package: PACKAGE.into(), status: "preparing".into(), files: files.clone(), extra: Map::new() };
+                    bs(&cleanup, &state)?;
                 }
-            } else {
-                let cleanup = Record { schema_version: 3, package: PACKAGE.into(), status: "preparing".into(), files: files.clone(), extra: Map::new() };
-                let _ = bs(&cleanup, &state);
+                Ok(())
+            })();
+            if let Err(re) = rollback {
+                return Err(re);
             }
             return Err(e);
         }
@@ -999,7 +1021,29 @@ impl<'a> Wh<'a> {
         rec.status = "restored".into();
         write_record(&state.join("journal.json"), &rec)?;
         wa(&rec_path)?;
-        bs(&rec, &state)?;
+        // Safer-than-Electron deviation: a file that ended skipped with a
+        // `before` backup (locked / access-denied / replaced) must not lose
+        // that backup when bs() wipes the state dir. Move the whole state
+        // dir aside instead and log where it went.
+        let keep_backup = rec.files.iter().any(|f| {
+            f.before.is_some()
+                && !f.backup.is_empty()
+                && skipped.iter().any(|sk| sk == &f.name || sk.starts_with(&format!("{} (", f.name)))
+                && aa(&state.join("backups").join(&f.backup))
+        });
+        if keep_backup {
+            let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+            let aside = state.with_file_name(format!("{}.kept-{}", state.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| ".sp-dlss5".into()), ms));
+            match std::fs::rename(&state, &aside) {
+                Ok(()) => log(&format!("Some files could not be restored; their backups were kept in {}", aside.display())),
+                Err(_) => {
+                    // rename failed: leave the state dir in place rather than wiping backups
+                    log(&format!("Some files could not be restored; their backups were kept in {}", state.display()));
+                }
+            }
+        } else {
+            bs(&rec, &state)?;
+        }
         Ok(skipped)
     }
 
@@ -1015,28 +1059,23 @@ impl<'a> Wh<'a> {
         zt(&self.record_path(game_dir)?, dirs)
     }
 
-    /// `outdated` — installed but pack content differs.
-    pub fn outdated(&self, game_dir: &Path, dirs: &Dirs) -> bool {
+    /// `outdated` — installed but pack content differs. Electron throws
+    /// when the payload manifest cannot be validated; callers decide.
+    pub fn outdated(&self, game_dir: &Path, dirs: &Dirs) -> PR<bool> {
         if self.status(game_dir) != "installed" {
-            return false;
+            return Ok(false);
         }
-        let rec = match self.read_record(game_dir, dirs) {
-            Ok(r) => r,
-            Err(_) => return false,
-        };
+        let rec = self.read_record(game_dir, dirs)?;
         let have: BTreeMap<String, String> = rec
             .files
             .iter()
             .filter(|f| !(f.scope == "game" && f.name == "ReShade.ini"))
             .map(|f| (format!("{}/{}", f.scope, if rs_file(&f.scope, &f.name) { KN.to_string() } else { f.name.clone() }), f.sha256.clone()))
             .collect();
-        let want: Vec<ManifestFile> = match zs(self.store) {
-            Ok(v) => v.into_iter().filter(|f| !(f.scope == "game" && f.name == "ReShade.ini")).collect(),
-            Err(_) => return false,
-        };
+        let want: Vec<ManifestFile> = zs(self.store)?.into_iter().filter(|f| !(f.scope == "game" && f.name == "ReShade.ini")).collect();
         if have.len() != want.len() {
-            return true;
+            return Ok(true);
         }
-        want.iter().any(|f| have.get(&format!("{}/{}", f.scope, f.name)) != Some(&f.sha256))
+        Ok(want.iter().any(|f| have.get(&format!("{}/{}", f.scope, f.name)) != Some(&f.sha256)))
     }
 }

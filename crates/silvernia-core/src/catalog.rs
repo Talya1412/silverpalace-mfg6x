@@ -84,7 +84,7 @@ fn verify_envelope(text: &str) -> Result<String, String> {
     if manifest.len() > 1024 * 1024 || signature.len() > 200 {
         return Err("bad size".into());
     }
-    let key_der = b64decode(PUBKEY_B64).ok_or("bad key")?;
+    let key_der = b64decode(&catalog_pubkey()).ok_or("bad key")?;
     if key_der.len() < 32 {
         return Err("bad key len".into());
     }
@@ -210,6 +210,14 @@ fn azur_slot() -> &'static Mutex<Option<Result<Catalog, String>>> {
     &SLOT
 }
 
+pub fn sp_base() -> String {
+    std::env::var("SILVERNIA_SP_UPDATE_BASE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| SP_BASE.to_string())
+}
+
+pub fn catalog_pubkey() -> String {
+    std::env::var("SILVERNIA_SP_UPDATE_PUBKEY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| PUBKEY_B64.to_string())
+}
+
 fn fetch_catalog(base: &str, version: &str) -> Result<Catalog, String> {
     let minute = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -237,7 +245,7 @@ pub fn sp_catalog(version: &str) -> Result<Catalog, String> {
     if let Some(r) = cache_get(sp_slot()) {
         return r;
     }
-    let r = fetch_catalog(SP_BASE, version);
+    let r = fetch_catalog(&sp_base(), version);
     if r.is_ok() {
         cache_put(sp_slot(), &r);
     }

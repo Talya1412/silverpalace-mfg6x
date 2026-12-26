@@ -34,6 +34,177 @@ fn env_for<'a>(ctx: &Ctx, host: &'a dyn silvernia_core::host::Host) -> engine::W
     engine::WriteEnv::new(ctx, host)
 }
 
+
+// ---------- gfx install/module orchestration wiring ----------
+
+fn gfx_paths(ctx: &Ctx) -> silvernia_core::writes::gfx::orch::GfxPaths {
+    let paths = silvernia_core::writes::gfx::orch::GfxPaths::for_user_data(&ctx.user_data);
+    paths.migrate_legacy_modules(&ctx.user_data);
+    paths
+}
+
+fn install_ctx<'a>(
+    env: &engine::WriteEnv,
+    paths: &'a silvernia_core::writes::gfx::orch::GfxPaths,
+    host: &'a dyn silvernia_core::host::Host,
+) -> Option<silvernia_core::writes::gfx::install::InstallCtx<'a>> {
+    let game = env.game.as_ref()?;
+    Some(silvernia_core::writes::gfx::install::InstallCtx {
+        paths,
+        host,
+        bin_dir: game.bin_dir.clone(),
+        game_root: game.root.to_string_lossy().to_string(),
+        launcher_exe: None,
+        game_running: env.game_running(),
+    })
+}
+
+fn pr_value<T>(r: Result<T, silvernia_core::writes::gfx::dlss5::P>, ctx: &Ctx) -> Value {
+    match r {
+        Ok(_) => silvernia_core::status::toolbox_status(ctx, true),
+        Err(e) => e.envelope(),
+    }
+}
+
+fn no_game_err() -> silvernia_core::writes::gfx::dlss5::P {
+    silvernia_core::writes::gfx::dlss5::P::new("state", "未选择游戏。", "Chưa chọn game.")
+}
+
+fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::host::Host, channel: &str, a0: &Value) -> Option<Value> {
+    use silvernia_core::writes::gfx::{install, orch};
+    let paths = gfx_paths(ctx);
+    let app_version = env!("CARGO_PKG_VERSION");
+    let mk_mctx = |game_running: bool| orch::ModOpsCtx {
+        paths: &paths,
+        host,
+        app_version,
+        game_bin_dir: env.game.as_ref().map(|g| g.bin_dir.clone()),
+        game_running,
+    };
+    let v = match channel {
+        "sp:toolbox:install" => {
+            let ic = install_ctx(env, &paths, host)?;
+            let ev = orch::Events {
+                progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+            };
+            pr_value(install::with_lock(&ic, || install::install_locked(&ic, &ev, app_version, None)), ctx)
+        }
+        "sp:toolbox:recover" => {
+            let ic = install_ctx(env, &paths, host)?;
+            let ev = orch::Events {
+                progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+            };
+            pr_value(install::with_lock(&ic, || install::recover_locked(&ic, &ev).map(|_| Value::Null)), ctx)
+        }
+        "sp:toolbox:restore" => {
+            let ic = install_ctx(env, &paths, host)?;
+            let ev = orch::Events {
+                progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+            };
+            pr_value(install::with_lock(&ic, || install::restore_locked(&ic, &ev)), ctx)
+        }
+        "sp:toolbox:restore-signature" => {
+            let ic = install_ctx(env, &paths, host)?;
+            pr_value(install::with_lock(&ic, || install::restore_signature_locked(&ic)), ctx)
+        }
+        "sp:toolbox:select-gpu-pack" => {
+            let tier = a0.as_str().unwrap_or("").to_string();
+            let mctx = mk_mctx(env.game_running());
+            let ic = install_ctx(env, &paths, host);
+            let ev = orch::Events {
+                progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+            };
+            let r = orch::select_gpu_pack_with(&mctx, &tier, &ev, |ev2| {
+                let Some(ic) = ic.as_ref() else {
+                    return Err(no_game_err());
+                };
+                install::with_lock(ic, || install::install_locked(ic, ev2, app_version, Some(&tier)))
+            });
+            pr_value(r, ctx)
+        }
+        "sp:toolbox:download-module" => {
+            let id = a0.as_str().unwrap_or("");
+            let mctx = mk_mctx(env.game_running());
+            let ev = orch::Events {
+                progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+            };
+            let r = orch::download_module(&mctx, id, &ev).map(|_| Value::Null);
+            pr_value(r, ctx)
+        }
+        "sp:toolbox:import-module" => {
+            let path = a0.as_str().unwrap_or("");
+            if path.is_empty() {
+                return Some(json!({"ok":false,"error":{"code":"validation","message":{"zh":"invalid string","en":"invalid string"}}}));
+            }
+            let mctx = mk_mctx(env.game_running());
+            let ic = install_ctx(env, &paths, host);
+            let ev = orch::Events {
+                progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+            };
+            let r = orch::import_module_file_with(&mctx, std::path::Path::new(path), &ev, |ev2| {
+                let Some(ic) = ic.as_ref() else {
+                    return Err(no_game_err());
+                };
+                install::with_lock(ic, || install::install_locked(ic, ev2, app_version, None))
+            });
+            pr_value(r.map(|_| Value::Null), ctx)
+        }
+        "sp:toolbox:browse-module" => {
+            let picked = host.pick(&silvernia_core::host::PickOptions {
+                title: "选择画质包（.sppack）".into(),
+                filters: vec![("Silver Palace pack".into(), vec!["sppack".into()])],
+                default_path: None,
+                multi: false,
+                directory: false,
+            });
+            match picked {
+                Ok(Some(picked_paths)) => {
+                    let Some(first) = picked_paths.first() else { return Some(Value::Null) };
+                    let mctx = mk_mctx(env.game_running());
+                    let ic = install_ctx(env, &paths, host);
+                    let ev = orch::Events {
+                        progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                        log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+                    };
+                    let r = orch::import_module_file_with(&mctx, first, &ev, |ev2| {
+                        let Some(ic) = ic.as_ref() else {
+                            return Err(no_game_err());
+                        };
+                        install::with_lock(ic, || install::install_locked(ic, ev2, app_version, None))
+                    });
+                    pr_value(r.map(|_| Value::Null), ctx)
+                }
+                _ => Value::Null,
+            }
+        }
+        "sp:toolbox:remove-module" => {
+            let id = a0.as_str().unwrap_or("");
+            let mctx = mk_mctx(env.game_running());
+            let ev = orch::Events {
+                progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+            };
+            let r = orch::remove_module(&mctx, id, &ev);
+            pr_value(r, ctx)
+        }
+        "sp:toolbox:cancel" => orch::cancel_module_download(),
+        "sp:toolbox:open-module-netdisk" => {
+            let id = a0.as_str().unwrap_or("");
+            let link = orch::netdisk_link_for(None, id);
+            let _ = host.open_url(&link);
+            json!({"ok": true})
+        }
+        _ => return None,
+    };
+    Some(v)
+}
+
 /// Returns Some(response) when the channel is a write channel we implement.
 pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Value> {
     let ctx = ctx_of(state);
@@ -41,6 +212,22 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
     let host = host.as_ref();
     let a0 = args.first().cloned().unwrap_or(Value::Null);
     let env = env_for(&ctx, host);
+    if matches!(
+        channel,
+        "sp:toolbox:install"
+            | "sp:toolbox:recover"
+            | "sp:toolbox:restore"
+            | "sp:toolbox:restore-signature"
+            | "sp:toolbox:select-gpu-pack"
+            | "sp:toolbox:download-module"
+            | "sp:toolbox:import-module"
+            | "sp:toolbox:browse-module"
+            | "sp:toolbox:remove-module"
+            | "sp:toolbox:cancel"
+            | "sp:toolbox:open-module-netdisk"
+    ) {
+        return gfx_dispatch(&env, &ctx, host, channel, &a0);
+    }
     let v = match channel {
         "silver:mod-meta-set" => engine::mod_meta_set(&env, &a0),
         "silver:mod-rename" => engine::mod_rename(&env, &a0),

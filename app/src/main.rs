@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod events;
 mod ipc;
 mod writes_dispatch;
 mod webtabs;
@@ -133,6 +134,15 @@ fn main() {
                     }
                 }
             });
+            {
+                let win2 = win.clone();
+                crate::events::set_emitter(Box::new(move |channel: &str, payload: serde_json::Value| {
+                    let _ = tauri::Emitter::emit(&win2, "ipc-event", serde_json::json!({
+                        "channel": channel,
+                        "payload": payload
+                    }));
+                }));
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

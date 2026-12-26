@@ -662,7 +662,7 @@ pub fn tier_of_pack(id: &str) -> Option<&'static str> {
 }
 
 pub fn modules_dir(ctx: &Ctx) -> PathBuf {
-    ctx.user_data.join("modules")
+    ctx.user_data.join("modules").join("silver")
 }
 
 pub fn installed_quality_packs(ctx: &Ctx) -> Vec<(String, String)> {
@@ -744,7 +744,7 @@ fn classic_opti_defaults() -> Map<String, Value> {
 }
 
 pub fn classic_modules_dir(ctx: &Ctx) -> PathBuf {
-    ctx.user_data.join("modules")
+    ctx.user_data.join("modules").join("silver")
 }
 
 pub fn classic_packs(ctx: &Ctx) -> Vec<(String, String)> {

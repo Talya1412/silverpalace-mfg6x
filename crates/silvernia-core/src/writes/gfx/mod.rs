@@ -5,3 +5,6 @@ pub mod settings;
 pub mod shell_small;
 pub mod toggles;
 pub mod dlss5;
+pub mod modules;
+pub mod orch;
+pub mod install;
