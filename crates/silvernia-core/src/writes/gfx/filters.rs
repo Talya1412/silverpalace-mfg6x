@@ -444,6 +444,17 @@ pub fn aq(bin_dir: &Path) -> PR<usize> {
     Ok(i)
 }
 
+/// `removeFromGame` — Electron: `const e = await aQ(A); for (const i of [RE, UE])
+/// await WA(join(A, FA, i)).catch(()=>{}); return e` — the in-game liveness /
+/// preset-request markers are removed best-effort after the filter cleanup.
+pub fn remove_from_game(bin_dir: &Path) -> PR<usize> {
+    let count = aq(bin_dir)?;
+    for name in [".azur-preset-request", ".azur-filters-live"] {
+        let _ = std::fs::remove_file(bin_dir.join(FA).join(name));
+    }
+    Ok(count)
+}
+
 const KE: [(&str, &str); 2] = [
     ("EffectSearchPaths", ".\\DLSS5-XeFG-ReShade\\Shaders\\**"),
     ("TextureSearchPaths", ".\\DLSS5-XeFG-ReShade\\Textures\\**"),

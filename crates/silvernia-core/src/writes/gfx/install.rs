@@ -430,26 +430,29 @@ pub fn jr_clean(runtime_root: &Path, entries: &[super::dlss5::ManifestFile], hos
             count += 1;
         }
     }
-    // prune empty parent dirs up to (not including) the runtime root's parent chain end
+    // `jr` pruning verbatim: n = three levels up (the DLSS5-NR root); walk up while the
+    // dir exists; at the boundary dir, stray *.log files are trashed first, then the dir
+    // itself is removed when empty — the boundary IS included in pruning.
     let stop = runtime_root.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).map(|p| p.to_path_buf());
     let mut cur = Some(runtime_root.to_path_buf());
     while let Some(dir) = cur {
         if let Some(stop_at) = &stop {
-            if dir == *stop_at || !dir.starts_with(stop_at) {
+            if dir.as_os_str().len() < stop_at.as_os_str().len() || !dir.starts_with(stop_at) {
                 break;
             }
         }
         if !dir.is_dir() {
-            cur = dir.parent().map(|p| p.to_path_buf());
-            continue;
+            break;
         }
-        let entries: Vec<_> = std::fs::read_dir(&dir).map(|rd| rd.flatten().collect()).unwrap_or_default();
+        let mut entries: Vec<_> = std::fs::read_dir(&dir).map(|rd| rd.flatten().collect()).unwrap_or_default();
         let at_stop = Some(&dir) == stop.as_ref();
         if at_stop && !entries.is_empty() && entries.iter().all(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false) && e.file_name().to_string_lossy().to_lowercase().ends_with(".log")) {
-            for e in entries {
+            for e in entries.iter() {
                 let _ = host.trash(&e.path());
             }
-        } else if !entries.is_empty() {
+            entries = Vec::new();
+        }
+        if !entries.is_empty() {
             break;
         }
         let _ = std::fs::remove_dir(&dir);
@@ -553,7 +556,7 @@ pub fn restore_locked(ctx: &InstallCtx, events: &Events, opts: &RestoreOpts) -> 
     // branches, before the deep-clean scan. Errors are caught and recorded as
     // problems exactly like Electron's `.catch(h=>(o.push(...),0))`.
     let mut cleaned: Vec<PathBuf> = Vec::new();
-    match super::filters::aq(&i) {
+    match super::filters::remove_from_game(&i) {
         Ok(count) => {
             if count > 0 {
                 let lang = cfg.data.get("lang").and_then(|v| v.as_str()).unwrap_or("en");
@@ -614,13 +617,25 @@ pub fn restore_locked(ctx: &InstallCtx, events: &Events, opts: &RestoreOpts) -> 
                 let rt: Vec<_> = files.iter().filter(|f| f.scope == "runtime").cloned().collect();
                 let n = jr_clean(&ctx.paths.runtime_dir, &rt, ctx.host);
                 if n > 0 {
-                    cleaned.push(PathBuf::from(format!("<shared-intel-runtime:{}>", n)));
+                    let lang = cfg.data.get("lang").and_then(|v| v.as_str()).unwrap_or("en");
+                    let label = if lang == "vi" {
+                        format!("Thư viện chạy Intel dùng chung ({} tệp)", n)
+                    } else {
+                        format!("共享 Intel 运行库（{} 个文件）", n)
+                    };
+                    cleaned.push(PathBuf::from(label));
                 }
                 let sl: Vec<_> = files.iter().filter(|f| f.scope == "streamline").cloned().collect();
                 if !sl.is_empty() {
                     let n2 = jr_clean(&ctx.paths.streamline_dir, &sl, ctx.host);
                     if n2 > 0 {
-                        cleaned.push(PathBuf::from(format!("<shared-streamline-runtime:{}>", n2)));
+                        let lang = cfg.data.get("lang").and_then(|v| v.as_str()).unwrap_or("en");
+                        let label = if lang == "vi" {
+                            format!("Thư viện chạy Streamline dùng chung ({} tệp)", n2)
+                        } else {
+                            format!("共享 Streamline 运行库（{} 个文件）", n2)
+                        };
+                        cleaned.push(PathBuf::from(label));
                     }
                 }
             }
