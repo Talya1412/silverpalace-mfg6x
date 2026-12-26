@@ -38,7 +38,7 @@ impl super::dlss5::PackStore for NullStore {
     }
 }
 
-fn status_of(bin_dir: &Path) -> &'static str {
+pub fn status_of(bin_dir: &Path) -> &'static str {
     let store = NullStore;
     let wh = Wh { store: &store, profile: pt(None), proxy: "dxgi.dll".into() };
     wh.status(bin_dir)

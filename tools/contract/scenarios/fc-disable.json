@@ -1,0 +1,11 @@
+{
+ "name": "fc-disable",
+ "channel": "sp:toolbox:set-freecam-dither",
+ "args": false,
+ "pre": [
+  {
+   "channel": "sp:toolbox:set-freecam-dither",
+   "args": true
+  }
+ ]
+}

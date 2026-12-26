@@ -1,0 +1,13 @@
+{
+ "name": "fc-save-invalid-probe",
+ "channel": "sp:toolbox:save-freecam-config",
+ "args": {
+  "key_toggle": "!!",
+  "key_dither": 5,
+  "sensitivity": 0.001,
+  "speed": 10.5,
+  "fast": 99,
+  "anti_dither": "x",
+  "extra_key": 1
+ }
+}

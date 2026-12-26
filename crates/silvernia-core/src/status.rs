@@ -584,7 +584,8 @@ pub fn toolbox_status(ctx: &Ctx, silver: bool) -> Value {
 
     a.insert("running".into(), json!(running));
     a.insert("dlss5".into(), json!(dlss5.clone()));
-    if silver && dlss5 == "installed" {
+    let mfg_patched = mfg.iter().find(|(k, _)| k == "mfgPatched").and_then(|(_, v)| v.as_bool()).unwrap_or(false);
+    if silver && dlss5 == "installed" && !mfg_patched {
         // `outdated` — live comparison of the install record against the active
         // quality pack, exactly like Electron's status. Any pack/record error
         // means "cannot tell" -> false (Electron's read path catches the same).

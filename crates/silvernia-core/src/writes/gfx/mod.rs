@@ -11,4 +11,6 @@ pub mod install;
 pub mod filters;
 pub mod filterops;
 pub mod presetops;
+pub mod freecam;
+pub mod mfg6x;
 pub mod keyfmt;

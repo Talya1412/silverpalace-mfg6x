@@ -571,7 +571,137 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         }
         "silver:launch-args-set" => silvernia_core::writes::gfx::shell_small::launch_args_set(&env, a0.as_str().unwrap_or("")),
         "silver:fps-osd-set" => silvernia_core::writes::gfx::shell_small::fps_osd_set(&env, &a0),
-        "silver:proxy-dll-set" => {
+                "sp:toolbox:set-freecam-dither" => {
+            let enabled = a0.as_bool().unwrap_or(false);
+            let Some(game) = env.game.as_ref() else {
+                return silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先在首页选择《白银之城》游戏位置。", "Hãy chọn thư mục Silver Palace ở trang Chơi trước.").envelope().into();
+            };
+            let paths = gfx_paths(&ctx);
+            let memo = silvernia_core::writes::gfx::game_sel::memo_get(&env.user_data, &game.root);
+            let saved = memo.get("freeCamIni").and_then(|x| x.as_str()).map(|s| s.to_string());
+            let ev = filter_events();
+            match silvernia_core::writes::gfx::freecam::cm(&game.root, &paths.resources_dir, enabled, saved.as_deref(), &game.bin_dir) {
+                Ok(out) => {
+                    if !enabled {
+                        if let Some(si) = out.get("savedIni").and_then(|x| x.as_str()) {
+                            let mut patch = serde_json::Map::new();
+                            patch.insert("freeCamIni".into(), json!(si));
+                            silvernia_core::writes::gfx::game_sel::set_memo(&env.user_data, &game.root, &patch);
+                        }
+                    }
+                    if enabled {
+                        ev.log("已开启虚化自由视角，可在功能 Mod 中查看按键。", "Đã bật FreeCam & Chống mờ. Xem phím tắt chi tiết trong mục Mod chức năng.");
+                    } else {
+                        ev.log("已关闭虚化自由视角。", "Đã tắt FreeCam và Anti-Dither.");
+                    }
+                    silvernia_core::status::toolbox_status(&ctx, true)
+                }
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:toolbox:save-freecam-config" => {
+            let Some(game) = env.game.as_ref() else {
+                return silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先在首页选择《白银之城》游戏位置。", "Hãy chọn thư mục Silver Palace ở trang Chơi trước.").envelope().into();
+            };
+            let memo = silvernia_core::writes::gfx::game_sel::memo_get(&env.user_data, &game.root);
+            let saved = memo.get("freeCamIni").and_then(|x| x.as_str()).map(|s| s.to_string());
+            let ev = filter_events();
+            match silvernia_core::writes::gfx::freecam::pm(&game.bin_dir, &a0, saved.as_deref()) {
+                Ok(out) => {
+                    if let Some(si) = out.get("savedIni").and_then(|x| x.as_str()) {
+                        let mut patch = serde_json::Map::new();
+                        patch.insert("freeCamIni".into(), json!(si));
+                        silvernia_core::writes::gfx::game_sel::set_memo(&env.user_data, &game.root, &patch);
+                    }
+                    let installed = out.get("config").and_then(|c| c.get("installed")).and_then(|x| x.as_bool()).unwrap_or(false);
+                    if installed {
+                        ev.log("已保存虚化自由视角设置，游戏运行中约 0.2 秒内生效。", "Đã lưu thiết lập FreeCam và Anti-Dither. Trò chơi sẽ áp dụng sau khoảng 0,2 giây.");
+                    } else {
+                        ev.log("已保存虚化自由视角设置，开启后生效。", "Đã lưu thiết lập FreeCam và Anti-Dither. Các thay đổi sẽ có hiệu lực khi bạn bật tính năng này.");
+                    }
+                    out.get("config").cloned().unwrap_or(out)
+                }
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:toolbox:install-mfg6x" => {
+            let Some(game) = env.game.as_ref() else {
+                return silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先在首页选择《白银之城》游戏位置。", "Hãy chọn thư mục Silver Palace ở trang Chơi trước.").envelope().into();
+            };
+            let paths = gfx_paths(&ctx);
+            use silvernia_core::writes::gfx::mfg6x;
+            let payload = paths.resources_dir.join("mfg6x");
+            if !payload.is_dir() {
+                return silvernia_core::writes::gfx::dlss5::P::new("missing-payload", "未找到内置 MFG 6× 组件包（resources\\silver\\mfg6x）。", "Không tìm thấy gói MFG 6× trong resources\\silver\\mfg6x.").envelope().into();
+            }
+            if env.game_running() {
+                return silvernia_core::writes::gfx::dlss5::P::new("running", "请先关闭《白银之城》游戏后再安装 MFG 6×。", "Hãy đóng game Silver Palace trước khi cài MFG 6×.").envelope().into();
+            }
+            if silvernia_core::writes::gfx::install::status_of(&game.bin_dir) != "installed" {
+                let Some(ic) = install_ctx(&env, &paths, host) else {
+                    return silvernia_core::writes::gfx::dlss5::P::new("state", "未选择游戏。", "Chưa chọn game.").envelope().into();
+                };
+                let ev2 = silvernia_core::writes::gfx::orch::Events {
+                    progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                    log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+                };
+                if let Err(e) = silvernia_core::writes::gfx::install::with_lock(&ic, || {
+                    silvernia_core::writes::gfx::install::install_locked(&ic, &ev2, env!("CARGO_PKG_VERSION"))
+                }) {
+                    return e.envelope().into();
+                }
+            }
+            let mc = mfg6x::MfgCtx {
+                game_root: &game.root,
+                bin_dir: &game.bin_dir,
+                resources_dir: &paths.resources_dir,
+                game_running: env.game_running(),
+            };
+            match mfg6x::install_files(&mc) {
+                Ok(()) => {
+                    let ev = filter_events();
+                    ev.log(
+                        "已安装 MFG 6× + DLSS 5 NR 显存解锁与低延迟优化（Streamline 2.14.16 / DLSS 310.9.16），原文件已备份至 _Backups。",
+                        "Đã cài MFG 6× + bỏ giới hạn VRAM + tối ưu giảm độ trễ (Streamline 2.14.16 / DLSS 310.9.16). Tệp gốc đã được sao lưu trong _Backups.",
+                    );
+                    silvernia_core::status::toolbox_status(&ctx, true)
+                }
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:toolbox:uninstall-mfg6x" => {
+            let Some(game) = env.game.as_ref() else {
+                return silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先在首页选择《白银之城》游戏位置。", "Hãy chọn thư mục Silver Palace ở trang Chơi trước.").envelope().into();
+            };
+            if env.game_running() {
+                return silvernia_core::writes::gfx::dlss5::P::new("running", "请先关闭《白银之城》游戏后再卸载 MFG 6×。", "Hãy đóng game Silver Palace trước khi gỡ MFG 6×.").envelope().into();
+            }
+            let paths = gfx_paths(&ctx);
+            use silvernia_core::writes::gfx::mfg6x;
+            let mc = mfg6x::MfgCtx {
+                game_root: &game.root,
+                bin_dir: &game.bin_dir,
+                resources_dir: &paths.resources_dir,
+                game_running: env.game_running(),
+            };
+            match mfg6x::uninstall(&mc) {
+                Ok(()) => {
+                    let ev = filter_events();
+                    ev.log("已卸载 MFG 6× 并恢复原文件备份。", "Đã gỡ MFG 6× và khôi phục tệp gốc từ bản sao lưu.");
+                    silvernia_core::status::toolbox_status(&ctx, true)
+                }
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:toolbox:freecam-config" => {
+            let Some(game) = env.game.as_ref() else {
+                return silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先在首页选择《白银之城》游戏位置。", "Hãy chọn thư mục Silver Palace ở trang Chơi trước.").envelope().into();
+            };
+            let memo = silvernia_core::writes::gfx::game_sel::memo_get(&env.user_data, &game.root);
+            let saved = memo.get("freeCamIni").and_then(|x| x.as_str()).map(|s| s.to_string());
+            silvernia_core::writes::gfx::freecam::um(&game.bin_dir, saved.as_deref())
+        }
+"silver:proxy-dll-set" => {
             let mode = a0.get("mode").and_then(|v| v.as_str()).unwrap_or("").to_string();
             silvernia_core::writes::gfx::shell_small::proxy_dll_set(&env, &mode)
         }

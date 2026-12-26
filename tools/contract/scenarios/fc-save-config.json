@@ -1,0 +1,27 @@
+{
+ "name": "fc-save-config",
+ "channel": "sp:toolbox:save-freecam-config",
+ "args": {
+  "key_toggle": "F10",
+  "key_dither": "F8",
+  "key_lock": "F11",
+  "key_forward": "UP",
+  "key_back": "DOWN",
+  "key_left": "LEFT",
+  "key_right": "RIGHT",
+  "key_up": "SPACE",
+  "key_down": "LCTRL",
+  "key_fast": "SHIFT",
+  "sensitivity": 0.5,
+  "speed": 800,
+  "fast": 4,
+  "anti_dither": false,
+  "keyboard_hook": true
+ },
+ "pre": [
+  {
+   "channel": "sp:toolbox:set-freecam-dither",
+   "args": true
+  }
+ ]
+}

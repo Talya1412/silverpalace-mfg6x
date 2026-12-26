@@ -94,7 +94,9 @@ function scrubNondet(rnorm) {
   return rnorm
     .replace(/\.user-preserved-[0-9a-f]{32}/g, '.user-preserved-<R>')
     .replace(/restored-\d{8}-\d{6}/g, 'restored-<T>')
-    .replace(/\.(kept|stale)-\d+/g, '.$1-<T>');
+    .replace(/\.(kept|stale)-\d+/g, '.$1-<T>')
+    .replace(/before-mfg6x-\d{14}/gi, 'before-mfg6x-<T>')
+    .replace(/("timestamp":\s*")20\d{12}/g, '$1<TS14>');
 }
 
 // walk a tree -> map relPath(lower, '/'-separated) -> {sha, size}
@@ -749,7 +751,11 @@ async function main() {
           "sp:toolbox:download-module": ["silver", "downloadModule"],
           "sp:toolbox:import-module": ["silver", "importModule"],
           "sp:toolbox:remove-module": ["silver", "removeModule"],
-          "sp:toolbox:select-gpu-pack": ["silver", "selectGpuPack"]
+          "sp:toolbox:select-gpu-pack": ["silver", "selectGpuPack"],
+          "sp:toolbox:set-freecam-dither": ["silver", "setFreeCamDither"],
+          "sp:toolbox:save-freecam-config": ["silver", "saveFreeCamConfig"],
+          "sp:toolbox:install-mfg6x": ["silver", "installMfg6x"],
+          "sp:toolbox:uninstall-mfg6x": ["silver", "uninstallMfg6x"]
         };
         const e2 = MAP[channel];
         if (!e2) throw new Error('pre: no mapping ' + channel);

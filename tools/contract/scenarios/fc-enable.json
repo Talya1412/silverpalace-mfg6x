@@ -1,0 +1,5 @@
+{
+ "name": "fc-enable",
+ "channel": "sp:toolbox:set-freecam-dither",
+ "args": true
+}
