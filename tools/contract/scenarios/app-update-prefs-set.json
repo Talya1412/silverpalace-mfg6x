@@ -1,0 +1,8 @@
+{
+ "name": "app-update-prefs-set",
+ "channel": "silver:app-update-prefs-set",
+ "args": {
+  "autoCheck": false,
+  "autoDownload": true
+ }
+}

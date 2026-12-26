@@ -1,0 +1,11 @@
+{
+ "name": "gemini-key-clear",
+ "channel": "silver:gemini-key-set",
+ "args": "",
+ "seedProfile": [
+  {
+   "rel": "gemini-api-key.txt",
+   "text": "AIzaSyDUMMYKEY1234567890abcdef"
+  }
+ ]
+}

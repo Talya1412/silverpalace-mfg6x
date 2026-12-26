@@ -1,0 +1,9 @@
+{
+ "name": "gh-star-repo",
+ "channel": "silver:gh-star-repo",
+ "hostScript": {
+  "spawn": {
+   "gh": null
+  }
+ }
+}

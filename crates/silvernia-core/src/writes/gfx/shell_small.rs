@@ -412,3 +412,162 @@ pub fn proxy_dll_set(env: &WriteEnv, mode: &str) -> Value {
     }
     json!({"ok": true, "activeEverlight": mode})
 }
+
+// ---------- gemini-key / app-update-prefs (silver shell wiring, verbatim) ----------
+
+fn sentinel_err(msg: &str) -> Value {
+    json!({"__spInvokeError": format!("Error: {}", msg)})
+}
+
+/// `silver:gemini-key-set`: plain-text key file in userData; empty clears.
+pub fn gemini_key_set(env: &WriteEnv, raw: &Value) -> Value {
+    let k = match raw {
+        Value::String(s) => s.trim().to_string(),
+        Value::Null => String::new(),
+        other => {
+            // String(raw) JS coercion for non-strings: numbers/bools stringify.
+            match other {
+                Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            }
+            .trim()
+            .to_string()
+        }
+    };
+    let fp = env.user_data.join("gemini-api-key.txt");
+    if k.is_empty() {
+        let _ = std::fs::remove_file(&fp);
+        return json!({"ok": true, "hasKey": false});
+    }
+    let ws = k.chars().any(|c| c.is_whitespace());
+    let len = k.encode_utf16().count();
+    if ws || len < 16 || len > 200 {
+        return sentinel_err("API key Gemini không hợp lệ.");
+    }
+    if let Some(parent) = fp.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::write(&fp, k.as_bytes()).is_err() {
+        return sentinel_err("API key Gemini không hợp lệ.");
+    }
+    json!({"ok": true, "hasKey": true})
+}
+
+fn su_read_prefs(user_data: &Path) -> (bool, bool) {
+    let fp = user_data.join("silvernia-update.json");
+    match std::fs::read_to_string(&fp) {
+        Ok(text) => {
+            let j: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let auto_check = j.get("autoCheck").map(|v| v.as_bool().unwrap_or(true)).unwrap_or(true);
+            // `autoCheck !== false`: anything but explicit false stays true.
+            let auto_check = match j.get("autoCheck") {
+                Some(Value::Bool(false)) => false,
+                _ => auto_check,
+            };
+            let auto_download = j.get("autoDownload").and_then(|v| v.as_bool()).unwrap_or(false);
+            (auto_check, auto_download)
+        }
+        Err(_) => (true, false),
+    }
+}
+
+/// `silver:app-update-prefs-set`: merge booleans, write `silvernia-update.json`
+/// as JSON.stringify(next, null, 2) (no trailing newline), return next.
+pub fn app_update_prefs_set(env: &WriteEnv, patch: &Value) -> Value {
+    let (cur_check, cur_dl) = su_read_prefs(&env.user_data);
+    let next_check = patch.get("autoCheck").and_then(|v| v.as_bool()).unwrap_or(cur_check);
+    let next_dl = patch.get("autoDownload").and_then(|v| v.as_bool()).unwrap_or(cur_dl);
+    let fp = env.user_data.join("silvernia-update.json");
+    if let Some(parent) = fp.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let ser = format!("{{\n  \"autoCheck\": {},\n  \"autoDownload\": {}\n}}", next_check, next_dl);
+    let _ = std::fs::write(&fp, ser);
+    json!({"autoCheck": next_check, "autoDownload": next_dl})
+}
+
+// ---------- gh-star-repo (silver shell wiring, verbatim) ----------
+
+pub const GH_STAR_REPO: &str = "Talya1412/silvernia-launcher";
+
+fn gh_sec_enc_read(fp: &Path) -> String {
+    let raw = match std::fs::read_to_string(fp) {
+        Ok(t) => t.trim().to_string(),
+        Err(_) => return String::new(),
+    };
+    if raw.is_empty() {
+        return String::new();
+    }
+    if let Some(rest) = raw.strip_prefix("enc:") {
+        return crate::dpapi::decrypt_base64(rest).unwrap_or_default().trim().to_string();
+    }
+    raw
+}
+
+fn gh_write_state(user_data: &Path, body: String) {
+    let fp = user_data.join("silvernia-star.json");
+    if let Some(parent) = fp.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&fp, body);
+}
+
+fn gh_iso_now() -> String {
+    crate::writes::gfx::presetops::iso_now()
+}
+
+/// `_ghHasGhAuth`: `gh auth status` exits clean. Recorded (and scriptable) in tests.
+fn gh_has_auth(host: &dyn crate::host::Host) -> bool {
+    let req = crate::host::SpawnRequest {
+        exe: "gh".into(),
+        args: vec!["auth".into(), "status".into()],
+        elevated: false,
+        wait: true,
+    };
+    matches!(host.spawn(&req), Ok(Some(0)))
+}
+
+/// `silver:gh-star-repo`. `put_star` performs the authenticated GitHub API PUT
+/// and returns the HTTP status (None = network failure) — injected so tests
+/// never touch the network.
+pub fn gh_star_repo(
+    env: &WriteEnv,
+    host: &dyn crate::host::Host,
+    put_star: &dyn Fn(&str) -> Option<u16>,
+) -> Value {
+    let token_fp = env.user_data.join("github-token.txt");
+    let pat = gh_sec_enc_read(&token_fp);
+    if !pat.is_empty() {
+        if let Some(status) = put_star(&pat) {
+            if status == 204 || status == 304 {
+                gh_write_state(
+                    &env.user_data,
+                    format!("{{\"starred\":true,\"at\":\"{}\",\"method\":\"pat\"}}", gh_iso_now()),
+                );
+                return json!({"ok": true, "starred": true, "method": "pat"});
+            }
+        }
+    }
+    if gh_has_auth(host) {
+        let req = crate::host::SpawnRequest {
+            exe: "gh".into(),
+            args: vec!["api".into(), "-X".into(), "PUT".into(), format!("user/starred/{}", GH_STAR_REPO)],
+            elevated: false,
+            wait: true,
+        };
+        if matches!(host.spawn(&req), Ok(Some(0))) {
+            gh_write_state(
+                &env.user_data,
+                format!("{{\"starred\":true,\"at\":\"{}\",\"method\":\"gh\"}}", gh_iso_now()),
+            );
+            return json!({"ok": true, "starred": true, "method": "gh"});
+        }
+    }
+    let _ = host.open_url(&format!("https://github.com/{}", GH_STAR_REPO));
+    gh_write_state(
+        &env.user_data,
+        format!("{{\"starred\":false,\"openedAt\":\"{}\",\"method\":\"browser\"}}", gh_iso_now()),
+    );
+    json!({"ok": true, "starred": false, "method": "browser", "opened": true})
+}

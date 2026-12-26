@@ -61,6 +61,16 @@ fn main() {
                         let failed = summary.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
                         if applied > 0 || failed > 0 {
                             use tauri::Emitter;
+                            // `_wsFlushQueue` completion log — same line the manual
+                            // flush path emits (reason game-exit here).
+                            let reason = summary.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                            let vi_err = if failed > 0 { format!(", lỗi {}", failed) } else { String::new() };
+                            let time = silvernia_core::writes::queue::iso_now();
+                            let payload = serde_json::json!({"time": time, "text": {
+                                "zh": format!("已自动应用排队 Mod 变更：成功 {}，失败 {}", applied, failed),
+                                "en": format!("Đã tự động áp dụng hàng đợi mod ({}): thành công {}{}.", reason, applied, vi_err),
+                            }});
+                            let _ = handle.emit("sp:toolbox:on-log", &payload);
                             let _ = handle.emit("silver:mod-queue-applied", &summary);
                         }
                         silvernia_core::writes::queue::QUEUE_APPLYING.store(false, Ordering::SeqCst);

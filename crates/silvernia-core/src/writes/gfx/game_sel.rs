@@ -432,6 +432,7 @@ pub fn select_game(env: &WriteEnv, input: &str) -> Value {
     };
     let layout = ua(&cand.root);
     set_game_exe(&env.user_data, &layout.exe.to_string_lossy());
+    crate::game::set_session_game_source(&cand.root, "manual");
     crate::status::toolbox_status(
         &crate::readers::Ctx { user_data: env.user_data.clone(), game: crate::game::resolve(&env.user_data) },
         true,

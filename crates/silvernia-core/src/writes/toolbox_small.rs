@@ -363,3 +363,109 @@ pub fn mod_shortcut(env: &WriteEnv, args: &Value) -> Value {
         _ => err_envelope("state", "无法将按键发送到游戏，请切回游戏手动按键。", "Không gửi được phím. Hãy chuyển sang cửa sổ game và bấm thủ công."),
     }
 }
+
+// ---------- relaunch-admin (Electron Wg / XS / JB, verbatim) ----------
+
+fn jb(t: &str) -> String {
+    format!("'{}'", t.replace('\'', "''"))
+}
+
+fn xs(exe: &str, args: &[String]) -> String {
+    let mapped: Vec<String> = args
+        .iter()
+        .map(|a| {
+            let inner = if a.chars().any(|c| c.is_whitespace() || c == '"') {
+                format!("\"{}\"", a.replace('"', "\\\""))
+            } else {
+                a.clone()
+            };
+            jb(&inner)
+        })
+        .collect();
+    let mut out = format!("Start-Process -FilePath {} -Verb RunAs", jb(exe));
+    if !mapped.is_empty() {
+        out.push_str(&format!(" -ArgumentList @({})", mapped.join(",")));
+    }
+    out
+}
+
+fn utf16le_base64(text: &str) -> String {
+    let mut bytes = Vec::new();
+    for u in text.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    // standard base64 with padding
+    const TBL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TBL[(n >> 18) as usize & 63] as char);
+        out.push(TBL[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { TBL[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TBL[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// Electron `Wg`: relaunch the app elevated via powershell `Start-Process
+/// -Verb RunAs`. Returns false when already elevated or the spawn failed.
+/// In tests the host records the spawn/quit and answers success.
+pub fn relaunch_admin(host: &dyn crate::host::Host, game: &str) -> bool {
+    if host.is_elevated() {
+        return false;
+    }
+    let mut args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with("--game="))
+        .collect();
+    args.push(format!("--game={}", game));
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let cmdline = xs(&exe, &args);
+    let encoded = utf16le_base64(&cmdline);
+    let req = crate::host::SpawnRequest {
+        exe: "powershell.exe".into(),
+        args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-EncodedCommand".into(),
+            encoded,
+        ],
+        elevated: false,
+        wait: true,
+    };
+    match host.spawn(&req) {
+        Ok(Some(0)) | Ok(None) => {
+            let _ = host.quit(0);
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xs_verbatim() {
+        // pin against the Electron string for exe `C:\app dir\Silvernia.exe`
+        // args ["plain", "a b", `x"y`]
+        let got = xs(
+            "C:\\app dir\\Silvernia.exe",
+            &["plain".to_string(), "a b".to_string(), "x\"y".to_string()],
+        );
+        let want = "Start-Process -FilePath 'C:\\app dir\\Silvernia.exe' -Verb RunAs -ArgumentList @('plain','\"a b\"','\"x\\\"y\"')";
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn utf16le_b64() {
+        // pin: Buffer.from("abc","utf16le").toString("base64")
+        assert_eq!(utf16le_base64("abc"), "YQBiAGMA");
+    }
+}

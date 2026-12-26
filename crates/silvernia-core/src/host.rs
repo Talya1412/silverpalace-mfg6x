@@ -122,6 +122,8 @@ pub trait Host: Send + Sync {
     fn quit(&self, exit_code: i32) -> HostResult<()>;
     /// move a path to the recycle bin.
     fn trash(&self, path: &Path) -> HostResult<()>;
+    /// whether the process runs elevated (Electron `ya()`: fltmc succeeds).
+    fn is_elevated(&self) -> bool;
 }
 
 /// Recording fake for testing builds. Records every call as a JSON line into
@@ -135,10 +137,23 @@ pub struct RecordingHost {
 
 impl RecordingHost {
     pub fn new() -> Self {
-        RecordingHost {
+        let h = RecordingHost {
             calls: Mutex::new(Vec::new()),
             script: Mutex::new(std::collections::HashMap::new()),
+        };
+        // SLN_HOST_SCRIPT: json object mapping op -> scripted answer, used by the
+        // differential harness to pin outcomes (e.g. spawn failures for probes).
+        if let Ok(fp) = std::env::var("SLN_HOST_SCRIPT") {
+            if let Ok(text) = std::fs::read_to_string(&fp) {
+                if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text) {
+                    let mut guard = h.script.lock().unwrap();
+                    for (k, v) in map {
+                        guard.insert(k, v);
+                    }
+                }
+            }
         }
+        h
     }
 
     pub fn with_script(op: &str, answer: serde_json::Value) -> Self {
@@ -213,8 +228,21 @@ impl Host for RecordingHost {
     }
     fn spawn(&self, req: &SpawnRequest) -> HostResult<Option<i32>> {
         self.record("spawn", serde_json::to_value(req).unwrap());
-        match self.answer("spawn").and_then(|v| v.as_i64()) {
-            Some(c) => Ok(Some(c as i32)),
+        match self.answer("spawn") {
+            Some(serde_json::Value::Object(map)) => {
+                let exe = req.exe.rsplit(['\\', '/']).next().unwrap_or(&req.exe).to_lowercase();
+                if let Some(v) = map.get(&exe).or_else(|| map.get("*")) {
+                    if v.is_null() {
+                        return Err(HostError::Failed("spawn-failed".into()));
+                    }
+                    return Ok(v.as_i64().map(|c| c as i32).or(Some(0)));
+                }
+                Ok(Some(0))
+            }
+            Some(v) => match v.as_i64() {
+                Some(c) => Ok(Some(c as i32)),
+                None => Ok(Some(0)),
+            },
             None => Ok(Some(0)),
         }
     }
@@ -257,6 +285,10 @@ impl Host for RecordingHost {
             std::fs::rename(path, &target).map_err(|e| HostError::Failed(e.to_string()))?;
         }
         Ok(())
+    }
+    fn is_elevated(&self) -> bool {
+        self.record("is_elevated", serde_json::json!({}));
+        self.answer("is_elevated").and_then(|v| v.as_bool()).unwrap_or(false)
     }
 }
 
@@ -390,6 +422,15 @@ impl Host for RealHost {
             let _ = path;
             Err(HostError::Failed("trash unsupported".into()))
         }
+    }
+    fn is_elevated(&self) -> bool {
+        // Electron ya(): `fltmc` requires admin; a clean exit means elevated.
+        std::process::Command::new("fltmc")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|st| st.success())
+            .unwrap_or(false)
     }
 }
 

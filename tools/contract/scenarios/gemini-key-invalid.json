@@ -1,0 +1,5 @@
+{
+ "name": "gemini-key-invalid",
+ "channel": "silver:gemini-key-set",
+ "args": "short"
+}

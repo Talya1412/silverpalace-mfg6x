@@ -636,7 +636,12 @@ pub fn toolbox_status(ctx: &Ctx, silver: bool) -> Value {
     let mut gameobj = Map::new();
     gameobj.insert("exe".into(), json!(game.exe.to_string_lossy()));
     gameobj.insert("dir".into(), json!(root.to_string_lossy()));
-    gameobj.insert("source".into(), json!(sp_pick("未知区服 · 上次使用", "Không rõ khu vực · Dùng gần nhất", lang)));
+    let src_manual = crate::game::session_game_source(&root).as_deref() == Some("manual");
+    gameobj.insert("source".into(), json!(if src_manual {
+        sp_pick("未知区服 · 手动选择", "Không rõ khu vực · Chọn thủ công", lang)
+    } else {
+        sp_pick("未知区服 · 上次使用", "Không rõ khu vực · Dùng gần nhất", lang)
+    }));
     gameobj.insert("launchVia".into(), json!("launcher"));
     a.insert("game".into(), Value::Object(gameobj));
     if let Some(launcher) = &game.launcher {

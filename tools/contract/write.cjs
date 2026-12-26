@@ -215,7 +215,7 @@ function ignoreListFiltered() {
 }
 
 function ignoreListForPre() {
-  return ['.silvernia-tx', 'mods-v2', 'hostlog.jsonl',
+  return ['.silvernia-tx', 'mods-v2', 'hostlog.jsonl', 'hostscript.json',
     'webview', 'ebwebview', 'cache', 'code cache', 'gpucache', 'dawngraphitecache',
     'dawnwebgpuholder', 'shadercache', 'blob_storage', 'local storage', 'session storage',
     'sessions', 'site engagement', 'shared_proto_db', 'network', 'crashpad', 'partitions',
@@ -226,6 +226,10 @@ function ignoreListForPre() {
     // workshop-seen.json: refreshed by the startup workshop sync job (P4 scope,
     // not a write-op output); declared volatile for this stage.
     'lockfile', 'workshop-seen.json',
+    // host-runtime backend artifacts in the sandboxed localappdata: the OS/webview
+    // backends drop these outside the compared product tree (tauri: Microsoft/Windows
+    // shell dirs; electron: rustyfiles dialog-backend state).
+    'localappdata/microsoft', 'rustyfiles',
     'agent-bridge.json'];
 }
 
@@ -519,6 +523,11 @@ async function main() {
   env2.TEMP = env2.TMP = path.join(work, 'tmp-side2');
   for (const d of [env2.LOCALAPPDATA, env2.TEMP]) fs.mkdirSync(d, { recursive: true });
   env2.SLN_HOST_LOG = path.join(c2, 'hostlog.jsonl');
+  if (SC.hostScript) {
+    const hsPath = path.join(c2, 'hostscript.json');
+    fs.writeFileSync(hsPath, JSON.stringify(SC.hostScript));
+    env2.SLN_HOST_SCRIPT = hsPath;
+  }
   env2.SILVERNIA_RESOURCES = SC.resourcesDir || '';
   env2.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port2}`;
   // per-copy WebView2 user-data folder: the default location is shared across
@@ -658,6 +667,9 @@ async function main() {
             "sp:toolbox:browse-launcher": ["silver", "browseLauncher"],
             "silver:fps-osd-set": ["silver", "fpsOsdSet"],
             "silver:launch-args-set": ["silver", "launchArgsSet"],
+            "silver:gemini-key-set": ["silver", "geminiKeySet"],
+            "silver:app-update-prefs-set": ["silver", "appUpdatePrefsSet"],
+            "silver:gh-star-repo": ["silver", "ghStarRepo"],
             "silver:proxy-dll-set": ["silver", "proxyDllSet"],
             "sp:toolbox:save-settings": ["silver", "saveSettings"],
             "sp:toolbox:set-frame-source": ["silver", "setFrameSource"],

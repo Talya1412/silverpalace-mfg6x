@@ -45,6 +45,26 @@ pub fn resolve(user_data: &Path) -> Option<GameLayout> {
     None
 }
 
+
+// Electron keeps the resolved game (incl. the selection source label) in memory
+// for the process lifetime; the status object reflects it until restart. This
+// process-global mirrors that: writes that select the game record the source,
+// status reads it back when the root matches.
+pub static SESSION_GAME_SOURCE: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+pub fn set_session_game_source(root: &Path, source: &str) {
+    if let Ok(mut g) = SESSION_GAME_SOURCE.lock() {
+        *g = Some((root.to_string_lossy().to_lowercase().replace('/', "\\"), source.to_string()));
+    }
+}
+
+pub fn session_game_source(root: &Path) -> Option<String> {
+    let key = root.to_string_lossy().to_lowercase().replace('/', "\\");
+    SESSION_GAME_SOURCE.lock().ok().and_then(|g| {
+        g.as_ref().and_then(|(r, s)| if *r == key { Some(s.clone()) } else { None })
+    })
+}
+
 pub fn launcher_valid(exe: &Path) -> bool {
     // Port of Electron's yn/Ni structural validation: an official launcher install
     // carries app.conf.dat in its directory or one program subdirectory.

@@ -226,6 +226,23 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
     Some(v)
 }
 
+
+// `_wsFlushQueue` completion log (main_full): emitted when anything was applied
+// or failed, inside flush — hence before the apply-restart line when both fire.
+fn emit_queue_flush_log(summary: &serde_json::Value) {
+    let applied = summary.get("applied").and_then(|v| v.as_u64()).unwrap_or(0);
+    let failed = summary.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+    if applied == 0 && failed == 0 {
+        return;
+    }
+    let reason = summary.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+    let vi_err = if failed > 0 { format!(", lỗi {}", failed) } else { String::new() };
+    filter_events().log_fmt(
+        format!("已自动应用排队 Mod 变更：成功 {}，失败 {}", applied, failed),
+        format!("Đã tự động áp dụng hàng đợi mod ({}): thành công {}{}.", reason, applied, vi_err),
+    );
+}
+
 fn filter_events() -> silvernia_core::writes::gfx::orch::Events {
     silvernia_core::writes::gfx::orch::Events {
         progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
@@ -509,10 +526,45 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         "silver:mod-bulk-action" => engine::mod_bulk_action(&env, &a0),
         "silver:mod-set-priority" => engine::mod_set_priority(&env, &a0),
         "silver:mod-queue-remove" => queue::queue_remove(&ctx, &a0),
-        "silver:mod-queue-flush" => engine::mod_queue_flush(&env),
-        "silver:mod-queue-apply-restart" => engine::mod_queue_apply_restart(&env, &a0),
+        "silver:mod-queue-flush" => {
+            let out = engine::mod_queue_flush(&env);
+            if out.get("error").is_none() {
+                emit_queue_flush_log(&out);
+            }
+            out
+        }
+        "silver:mod-queue-apply-restart" => {
+            let out = engine::mod_queue_apply_restart(&env, &a0);
+            if out.get("error").is_none() {
+                // flush log first (it fires inside the flush), then the restart line.
+                emit_queue_flush_log(&out);
+                let applied = out.get("applied").and_then(|v| v.as_u64()).unwrap_or(0);
+                let relaunched = out.get("relaunched").and_then(|v| v.as_bool()).unwrap_or(false);
+                let fast = out.get("fastLaunch").and_then(|v| v.as_bool()).unwrap_or(false);
+                let launch_err = out.get("launchErr").and_then(|v| v.as_str()).unwrap_or("");
+                let zh_hint = if launch_err.is_empty() { String::new() } else { format!("，启动提示：{}", launch_err) };
+                let vi_mid = if relaunched {
+                    if fast { " và khởi động lại siêu nhanh (Rust FastLaunch)".to_string() } else { " và mở lại Silver Palace".to_string() }
+                } else if !launch_err.is_empty() {
+                    format!(" (chưa mở lại được game: {})", launch_err)
+                } else {
+                    String::new()
+                };
+                filter_events().log_fmt(
+                    format!("已执行一键应用并重启游戏：应用 {} 项{}", applied, zh_hint),
+                    format!("Đã áp dụng {} thay đổi mod{}.", applied, vi_mid),
+                );
+            }
+            out
+        }
         "silver:workshop-toggle" => engine::workshop_toggle(&env, &a0),
-        "silver:workshop-install" => silvernia_core::writes::wsinstall::workshop_install(&env, &a0),
+        "silver:workshop-install" => {
+            let out = silvernia_core::writes::wsinstall::workshop_install(&env, &a0);
+            // Electron's workshop install path logs a blank separator line
+            // (observed verbatim: {zh:"",en:""} on success and failure alike).
+            filter_events().log("", "");
+            out
+        }
         "silver:workshop-auto-download" => silvernia_core::writes::wsinstall::auto_download(&env, &a0),
         "silver:workshop-uninstall" => engine::workshop_uninstall(&env, &a0),
         "silver:workshop-open" => wsopen::workshop_open(&ctx, args, host),
@@ -523,18 +575,95 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         "sp:toolbox:mod-preview" => silvernia_core::writes::toolbox_small::mod_preview(&env, &a0),
         "sp:toolbox:mod-shortcut" => silvernia_core::writes::toolbox_small::mod_shortcut(&env, &a0),
         "sp:toolbox:pick-mod-library" => silvernia_core::writes::toolbox_small::pick_mod_library(&env),
+        "sp:toolbox:relaunch-admin" => json!(silvernia_core::writes::toolbox_small::relaunch_admin(host, "silver")),
         "sp:toolbox:pick-mod-sources" => silvernia_core::writes::toolbox_small::pick_mod_sources(&env, &a0),
         "sp:toolbox:select-game" => {
             let input = a0.as_str().unwrap_or("");
-            silvernia_core::writes::gfx::game_sel::select_game(&env, input)
+            let cand = silvernia_core::writes::gfx::game_sel::qr(input, "manual");
+            let out = silvernia_core::writes::gfx::game_sel::select_game(&env, input);
+            // Electron's useGame logs the game-location line and the launcher
+            // resolution line before returning status (main_full useGame).
+            if out.get("error").is_none() {
+                if let Some(c) = &cand {
+                    let layout = silvernia_core::writes::gfx::game_sel::ua(&c.root);
+                    let exe = layout.exe.to_string_lossy().to_string();
+                    filter_events().log_fmt(
+                        format!("游戏位置（{}）：{}", c.label_zh, exe),
+                        format!("Thư mục game ({}): {}", c.label_en, exe),
+                    );
+                    let game_now = silvernia_core::game::resolve(&env.user_data);
+                    let launcher = game_now.as_ref().and_then(|g| g.launcher.clone());
+                    match launcher {
+                        Some(lp) => {
+                            let lps = lp.to_string_lossy().to_string();
+                            filter_events().log_fmt(
+                                format!("官方启动器：{}", lps),
+                                format!("Trình khởi chạy chính thức: {}", lps),
+                            );
+                        }
+                        None => filter_events().log(
+                            "未找到匹配的官方启动器，请在首页选择启动器。",
+                            "Chọn trình khởi chạy chính thức tương ứng ở trang chính.",
+                        ),
+                    }
+                }
+            }
+            out
         }
         "sp:toolbox:browse-game" => silvernia_core::writes::gfx::game_sel::browse_game(&env),
         "sp:toolbox:browse-launcher" => silvernia_core::writes::gfx::game_sel::browse_launcher(&env),
-        "sp:toolbox:save-settings" => silvernia_core::writes::gfx::settings::save_settings(&env, &a0),
-        "sp:toolbox:set-ray-tracing" => silvernia_core::writes::gfx::toggles::set_ray_tracing(&env, a0.as_bool().unwrap_or(false)),
-        "sp:toolbox:set-fast-boot" => silvernia_core::writes::gfx::toggles::set_fast_boot(&env, a0.as_bool().unwrap_or(false)),
-        "sp:toolbox:set-low-latency" => silvernia_core::writes::gfx::toggles::set_low_latency(&env, a0.as_bool().unwrap_or(false)),
-        "sp:toolbox:consolidate-ingame" => silvernia_core::writes::gfx::toggles::consolidate_in_game(&env),
+        "sp:toolbox:save-settings" => {
+            let out = silvernia_core::writes::gfx::settings::save_settings(&env, &a0);
+            // Electron logs the completion line before returning status; the port
+            // returns the status object on success and an error envelope otherwise.
+            if out.get("error").is_none() {
+                filter_events().log("DLSS5 设置已写入 ReShade.ini。", "Đã lưu thiết lập DLSS5 vào ReShade.ini.");
+            }
+            out
+        }
+        "sp:toolbox:set-ray-tracing" => {
+            let on = a0.as_bool().unwrap_or(false);
+            let out = silvernia_core::writes::gfx::toggles::set_ray_tracing(&env, on);
+            if out.get("error").is_none() {
+                if on {
+                    filter_events().log("已开启游戏内光线追踪（Ray Tracing）。", "Đã bật Ray Tracing trong cấu hình game.");
+                } else {
+                    filter_events().log("已关闭游戏内光线追踪（推荐 8 GB 显存关闭以获得更高基础帧率）。", "Đã tắt Ray Tracing trong cấu hình game (khuyến nghị trên GPU 8 GB để tăng FPS nền).");
+                }
+            }
+            out
+        }
+        "sp:toolbox:set-fast-boot" => {
+            let on = a0.as_bool().unwrap_or(false);
+            let out = silvernia_core::writes::gfx::toggles::set_fast_boot(&env, on);
+            if out.get("error").is_none() {
+                if on {
+                    filter_events().log("Đã bật tăng tốc nạp game UE5 (FastBoot: async loading thread + background PSO cache).", "Đã bật tăng tốc nạp game UE5 (FastBoot: AsyncLoadingThread + PSO StartupMode=3 + tăng tốc streaming).");
+                } else {
+                    filter_events().log("Đã tắt tăng tốc nạp UE5 (khôi phục Engine.ini mặc định).", "Đã tắt tăng tốc nạp UE5 (gỡ các khóa FastBoot khỏi Engine.ini).");
+                }
+            }
+            out
+        }
+        "sp:toolbox:set-low-latency" => {
+            let on = a0.as_bool().unwrap_or(false);
+            let out = silvernia_core::writes::gfx::toggles::set_low_latency(&env, on);
+            if out.get("error").is_none() {
+                if on {
+                    filter_events().log("已开启低延迟优化（Reflex On+Boost、DXGI Waitable MaxFrameLatency=1、VRR Headroom、UE5 低延迟 CVar、DLSS5 NR 1 Pass 0.50×）。", "Đã bật chế độ Giảm độ trễ tối đa (Reflex On+Boost, DXGI Waitable MaxFrameLatency=1, VRR Headroom, UE5 low-latency CVars & DLSS5 NR 1 pass 0.50×).");
+                } else {
+                    filter_events().log("已恢复默认延迟/同步设置。", "Đã tắt chế độ giảm độ trễ tùy chỉnh và khôi phục mặc định.");
+                }
+            }
+            out
+        }
+        "sp:toolbox:consolidate-ingame" => {
+            let out = silvernia_core::writes::gfx::toggles::consolidate_in_game(&env);
+            if out.get("error").is_none() {
+                filter_events().log("Đã khôi phục 2 giao diện gốc đẹp (Home = DLSS5 NR, Alt+Home = MFG 6×) và dọn sạch addon thừa.", "Đã khôi phục 2 giao diện gốc đẹp & hoạt động live (Home = DLSS5 NR, Alt+Home = MFG 6×), giữ 1 thanh FPS và dọn sạch Silvernia Hub cũ, FGStats & addon thừa.");
+            }
+            out
+        }
         "silver:extra-mods-delete" => engine::extra_mods_delete(&env, &a0),
         "silver:screenshots-delete" => {
             let name = a0.as_str().or_else(|| a0.get("name").and_then(|v| v.as_str())).unwrap_or("");
@@ -571,6 +700,24 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         }
         "silver:launch-args-set" => silvernia_core::writes::gfx::shell_small::launch_args_set(&env, a0.as_str().unwrap_or("")),
         "silver:fps-osd-set" => silvernia_core::writes::gfx::shell_small::fps_osd_set(&env, &a0),
+        "silver:gemini-key-set" => silvernia_core::writes::gfx::shell_small::gemini_key_set(&env, &a0),
+        "silver:app-update-prefs-set" => silvernia_core::writes::gfx::shell_small::app_update_prefs_set(&env, &a0),
+        "silver:gh-star-repo" => {
+            let put_star = |token: &str| -> Option<u16> {
+                let url = format!("https://api.github.com/user/starred/{}", silvernia_core::writes::gfx::shell_small::GH_STAR_REPO);
+                let resp = ureq::put(&url)
+                    .header("authorization", &format!("Bearer {}", token))
+                    .header("accept", "application/vnd.github+json")
+                    .header("user-agent", "SilverniaLauncher/2.0.0")
+                    .send_empty();
+                match resp {
+                    Ok(r) => Some(r.status().as_u16()),
+                    Err(ureq::Error::StatusCode(code)) => Some(code),
+                    Err(_) => None,
+                }
+            };
+            silvernia_core::writes::gfx::shell_small::gh_star_repo(&env, host, &put_star)
+        }
                 "sp:toolbox:set-freecam-dither" => {
             let enabled = a0.as_bool().unwrap_or(false);
             let Some(game) = env.game.as_ref() else {
