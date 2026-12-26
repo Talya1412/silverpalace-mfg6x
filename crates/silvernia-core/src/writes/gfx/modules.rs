@@ -77,6 +77,15 @@ pub struct PackHeader {
     pub version: String,
     pub edition: Option<String>,
     pub entries: Vec<PackEntryMeta>,
+    pub from: Option<String>,
+    pub target_files: Option<Vec<PackTargetFile>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PackTargetFile {
+    pub name: String,
+    pub sha256: String,
+    pub size: u64,
 }
 
 fn name_ok(name: &str) -> bool {
@@ -155,7 +164,43 @@ fn parse_header(v: &Value) -> Option<PackHeader> {
         Some(x) if x.as_str() == Some("presets") || x.as_str() == Some("full") => Some(x.as_str().unwrap().to_string()),
         Some(_) => return None,
     };
-    Some(PackHeader { product: product.to_string(), id: id.to_string(), version: version.to_string(), edition, entries })
+    // patch metadata: `from` version + targetFiles[] (sp-filters-patch only).
+    let from = match obj.get("from") {
+        None => None,
+        Some(x) => {
+            let f = x.as_str()?;
+            if !regex::Regex::new(r"^\d{1,6}\.\d{1,6}\.\d{1,6}$").unwrap().is_match(f) {
+                return None;
+            }
+            Some(f.to_string())
+        }
+    };
+    let target_files = match obj.get("targetFiles") {
+        None => None,
+        Some(x) => {
+            let arr = x.as_array()?;
+            if arr.is_empty() || arr.len() > 20_000 {
+                return None;
+            }
+            let mut out = Vec::new();
+            for t in arr {
+                let to = t.as_object()?;
+                let name = to.get("name")?.as_str()?;
+                let sha256 = to.get("sha256")?.as_str()?;
+                if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+                    return None;
+                }
+                let size = to.get("size")?.as_u64()?;
+                out.push(PackTargetFile { name: name.to_string(), sha256: sha256.to_string(), size });
+            }
+            Some(out)
+        }
+    };
+    // superRefine: patches require from + targetFiles
+    if product == "sp-filters-patch" && (from.is_none() || target_files.is_none()) {
+        return None;
+    }
+    Some(PackHeader { product: product.to_string(), id: id.to_string(), version: version.to_string(), edition, entries, from, target_files })
 }
 
 pub struct Sppack {

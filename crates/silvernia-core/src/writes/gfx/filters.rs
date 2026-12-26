@@ -606,19 +606,73 @@ fn rand_hex(n: usize) -> String {
         + &sha2::Sha256::digest(format!("x{}", seed).as_bytes()).iter().map(|x| format!("{:02x}", x)).collect::<String>()
 }
 
-/// `Jd.install` — full (non-patch) filter pack install: extract entries into a
-/// staging sibling, write pack.json, atomic swap keeping a rollback copy.
-pub fn library_install(modules_dir: &Path, pack_path: &Path, move_source: bool) -> PR<(String, Option<String>)> {
-    if !pack_path.is_file() {
-        return Err(P::new("invalid-path", "这不是有效的工具箱组件包（.sppack），或者文件已损坏。请重新下载。", "Tệp không phải gói thành phần (.sppack) hợp lệ hoặc tệp đã hỏng. Hãy tải lại."));
+/// `Ii` — the invalid-filter-pack error factory.
+fn ii() -> P {
+    P::new("integrity", "这不是有效的滤镜包，或者文件已损坏。请重新下载。", "Tệp không phải gói bộ lọc hợp lệ hoặc đã bị hỏng. Hãy tải lại.")
+}
+
+/// `Pd` — validate the target file list: valid names, no lowercase dups,
+/// non-empty, total size <= 4 GB.
+fn pd(files: &[(String, String, u64)]) -> PR<()> {
+    let mut seen = std::collections::HashSet::new();
+    let mut total: u64 = 0;
+    for (name, _, size) in files {
+        if !valid_pack_file_name(name) || !seen.insert(name.to_lowercase()) {
+            return Err(ii());
+        }
+        total += size;
     }
-    let pack = super::modules::Sppack::open(pack_path)?;
+    if files.is_empty() || total > 4 * 1024 * 1024 * 1024 {
+        return Err(ii());
+    }
+    Ok(())
+}
+
+/// patch-merge helper: the file must exist unchanged in the current install;
+/// hardlink (fallback copy) then verify.
+fn copy_merge_source(current: &Option<FilterPack>, old_files: &std::collections::HashMap<String, String>, name: &str, sha: &str, dest: &Path) -> PR<()> {
+    let cur = current.as_ref().ok_or_else(ii)?;
+    if !old_files.get(name).map(|h| h.as_str() == sha).unwrap_or(false) {
+        return Err(ii());
+    }
+    let src = j(&cur.root, name)?;
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::hard_link(&src, dest).is_err() {
+        std::fs::copy(&src, dest).map_err(|e| io_p("copy", dest, &e))?;
+    }
+    if ta(dest).as_deref() != Some(sha) {
+        return Err(P::new(
+            "integrity",
+            "本地滤镜包文件被改动过，无法增量合并。将自动改用完整包或请重新下载完整滤镜包。",
+            "Tệp bộ lọc trên máy đã bị chỉnh sửa nên không thể vá lẻ. Hãy tải bản đầy đủ.",
+        ));
+    }
+    Ok(())
+}
+
+/// `Jd.install` — full pack or incremental patch install: extract/merge into a
+/// staging sibling, write pack.json via ZA, atomic swap with rollback copy.
+/// `progress` receives (done, total) per file, matching Electron's onProgress.
+/// Returns (version, edition, patch).
+pub fn library_install(
+    modules_dir: &Path,
+    pack_path: &Path,
+    move_source: bool,
+    progress: &mut dyn FnMut(usize, usize),
+) -> PR<(String, Option<String>, bool)> {
+    if !pack_path.is_file() {
+        return Err(ii());
+    }
+    let pack = super::modules::Sppack::open(pack_path).map_err(|_| ii())?;
     let h = &pack.header;
     if h.product == "sp-module" {
         return Err(P::new("unsupported", "这是显卡画质包，请在「软件更新」页导入。", "Đây là gói đồ họa GPU — hãy nhập trong mục Cập nhật."));
     }
-    if h.product != "sp-filters" || h.id != ZI {
-        return Err(P::new("invalid-path", "这不是有效的工具箱组件包（.sppack），或者文件已损坏。请重新下载。", "Tệp không phải gói thành phần (.sppack) hợp lệ hoặc tệp đã hỏng. Hãy tải lại."));
+    let is_patch = h.product == "sp-filters-patch";
+    if (h.product != "sp-filters" && !is_patch) || h.id != ZI {
+        return Err(ii());
     }
     let edition = if h.edition.as_deref() == Some("full") || h.edition.as_deref() == Some("presets") {
         h.edition.clone()
@@ -628,25 +682,62 @@ pub fn library_install(modules_dir: &Path, pack_path: &Path, move_source: bool) 
     let entries: Vec<super::modules::PackEntryMeta> = pack.entries("filters").into_iter().cloned().collect();
     for e in &entries {
         if !valid_pack_file_name(&e.name) {
-            return Err(P::new("invalid-path", "这不是有效的工具箱组件包（.sppack），或者文件已损坏。请重新下载。", "Tệp không phải gói thành phần (.sppack) hợp lệ hoặc tệp đã hỏng. Hãy tải lại."));
+            return Err(ii());
         }
     }
+    let entry_map: std::collections::HashMap<String, &super::modules::PackEntryMeta> = entries.iter().map(|e| (e.name.clone(), e)).collect();
+
+    let current = if is_patch { library_read(modules_dir) } else { None };
+    let target_files: Vec<(String, String, u64)> = if is_patch {
+        let from = h.from.clone().unwrap_or_default();
+        let cur = current.as_ref().ok_or_else(|| {
+            P::new(
+                "state",
+                format!("这个增量补丁只能用于滤镜包 v{}（当前为 未安装）。请下载完整滤镜包。", from),
+                format!("This patch applies to filter pack v{} only (here: none). Download the full filter pack.", from),
+            )
+        })?;
+        if cur.source != "installed" || cur.version != from {
+            return Err(P::new(
+                "state",
+                format!("这个增量补丁只能用于滤镜包 v{}（当前为 v{}）。请下载完整滤镜包。", from, cur.version),
+                format!("This patch applies to filter pack v{} only (here: v{}). Download the full filter pack.", from, cur.version),
+            ));
+        }
+        let tf = h.target_files.as_ref().filter(|tf| !tf.is_empty()).ok_or_else(ii)?;
+        tf.iter().map(|t| (t.name.clone(), t.sha256.clone(), t.size)).collect()
+    } else {
+        entries.iter().map(|e| (e.name.clone(), e.sha256.clone(), e.size)).collect()
+    };
+    pd(&target_files)?;
+
     let _ = std::fs::create_dir_all(modules_dir);
     let tmp = modules_dir.join(format!(".{}.{}", ZI, &rand_hex(6)[..12]));
-    let result = (|| -> PR<(String, Option<String>)> {
+    let result = (|| -> PR<(String, Option<String>, bool)> {
         let files_dir = tmp.join("files");
-        for e in &entries {
-            let dest = j(&files_dir, &e.name)?;
-            pack.extract("filters", &e.name, &dest)?;
+        let old_files: std::collections::HashMap<String, String> = current.as_ref().map(|c| c.files.iter().cloned().collect()).unwrap_or_default();
+        let total = target_files.len();
+        let mut done = 0usize;
+        for (name, sha, _size) in &target_files {
+            let dest = j(&files_dir, name)?;
+            match entry_map.get(name) {
+                Some(entry) if entry.sha256 == *sha => {
+                    pack.extract("filters", name, &dest)?;
+                }
+                _ if is_patch => {
+                    copy_merge_source(&current, &old_files, name, sha, &dest)?;
+                }
+                _ => return Err(ii()),
+            }
+            done += 1;
+            progress(done, total);
         }
+        let merged_edition = edition.clone().or_else(|| current.as_ref().and_then(|c| c.edition.clone()));
         let mut pj = json!({"schemaVersion":1,"id":ZI,"version":h.version});
-        if let Some(ed) = &edition {
+        if let Some(ed) = &merged_edition {
             objv(&mut pj).insert("edition".into(), json!(ed));
         }
-        let files_json: Vec<Value> = entries
-            .iter()
-            .map(|e| json!({"name":e.name,"sha256":e.sha256,"size":e.size}))
-            .collect();
+        let files_json: Vec<Value> = target_files.iter().map(|(n2, sha2, sz)| json!({"name":n2,"sha256":sha2,"size":sz})).collect();
         objv(&mut pj).insert("files".into(), Value::Array(files_json));
         za(&tmp.join("pack.json"), &pj)?;
 
@@ -668,12 +759,33 @@ pub fn library_install(modules_dir: &Path, pack_path: &Path, move_source: bool) 
         if move_source {
             let _ = std::fs::remove_file(pack_path);
         }
-        Ok((h.version.clone(), edition.clone()))
+        Ok((h.version.clone(), merged_edition, is_patch))
     })();
     if tmp.exists() {
         let _ = std::fs::remove_dir_all(&tmp);
     }
     result
+}
+
+/// `Jd.remove` — delete the installed filter library folder. The stage refusal
+/// is a dev-build branch; the release layout never sources from stage.
+pub fn library_remove(modules_dir: &Path) -> PR<()> {
+    let folder = library_folder(modules_dir);
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).map_err(|e| io_p("rm", &folder, &e))?;
+    }
+    Ok(())
+}
+
+/// manifest helpers for the live-apply path.
+pub fn manifest_files_insert(m: &mut Value, name: &str, sha: &str) {
+    if let Some(f) = m.get_mut("files").and_then(|x| x.as_object_mut()) {
+        f.insert(name.to_string(), json!(sha));
+    }
+}
+
+pub fn manifest_set_preset(m: &mut Value, preset: &str) {
+    objv(m).insert("preset".into(), json!(preset));
 }
 
 /// `de` — semver-ish numeric compare of x.y.z strings.
@@ -698,7 +810,8 @@ pub fn install_bundled(sppack_path: &Path, modules_dir: &Path) -> bool {
             return false;
         }
     }
-    library_install(modules_dir, sppack_path, false).is_ok()
+    let mut noop = |_: usize, _: usize| {};
+    library_install(modules_dir, sppack_path, false, &mut noop).is_ok()
 }
 
 /// `zE` — PresetPath value for a preset name.

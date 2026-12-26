@@ -66,7 +66,23 @@ function sha256FileNorm(p, copyRoot) {
   } catch {
     return sha256File(p);
   }
-  const norm = normalize(text, copyRoot);
+  let norm = normalize(text, copyRoot);
+  // launcher-own JSON: compare semantically (key order / whitespace ignored).
+  // canonicalize by recursive key-sorted reserialization when it parses as JSON.
+  if (p.toLowerCase().endsWith('.json')) {
+    try {
+      const canon = (v) => {
+        if (Array.isArray(v)) return v.map(canon);
+        if (v && typeof v === 'object') {
+          const o = {};
+          for (const k of Object.keys(v).sort()) o[k] = canon(v[k]);
+          return o;
+        }
+        return v;
+      };
+      norm = JSON.stringify(canon(JSON.parse(norm)));
+    } catch {}
+  }
   return crypto.createHash('sha256').update(norm, 'utf8').digest('hex');
 }
 
@@ -484,6 +500,8 @@ async function main() {
   const env1 = { ...process.env };
   delete env1.ELECTRON_RUN_AS_NODE;
   env1.AZUR_USERDATA = path.join(c1, 'profile');
+  env1.SP_DOCUMENTS_DIR = path.join(c1, 'documents');
+  env1.SILVERNIA_DOCUMENTS_DIR = path.join(c1, 'documents');
   env1.LOCALAPPDATA = path.join(c1, 'localappdata');
   env1.TEMP = env1.TMP = path.join(work, 'tmp-side1');
   for (const d of [env1.LOCALAPPDATA, env1.TEMP]) fs.mkdirSync(d, { recursive: true });
@@ -493,6 +511,8 @@ async function main() {
 
   const env2 = { ...process.env };
   env2.AZUR_USERDATA = path.join(c2, 'profile');
+  env2.SP_DOCUMENTS_DIR = path.join(c2, 'documents');
+  env2.SILVERNIA_DOCUMENTS_DIR = path.join(c2, 'documents');
   env2.LOCALAPPDATA = path.join(c2, 'localappdata');
   env2.TEMP = env2.TMP = path.join(work, 'tmp-side2');
   for (const d of [env2.LOCALAPPDATA, env2.TEMP]) fs.mkdirSync(d, { recursive: true });
@@ -659,12 +679,31 @@ async function main() {
             "sp:toolbox:browse-module": ["silver", "browseModule"],
             "sp:toolbox:remove-module": ["silver", "removeModule"],
             "sp:toolbox:open-module-netdisk": ["silver", "openModuleNetdisk"],
-            "sp:toolbox:cancel": ["silver", "cancel"]
+            "sp:toolbox:cancel": ["silver", "cancel"],
+            "sp:filters:sync": ["silver", "filterSync"],
+            "sp:filters:apply": ["silver", "filterApply"],
+            "sp:filters:import-pack": ["silver", "filterImportPack"],
+            "sp:filters:browse-pack": ["silver", "filterBrowsePack"],
+            "sp:filters:remove-pack": ["silver", "filterRemovePack"],
+            "sp:filters:import-presets": ["silver", "filterImportPresets"],
+            "sp:filters:browse-presets": ["silver", "filterBrowsePresets"],
+            "sp:filters:remove-user-preset": ["silver", "filterRemoveUserPreset"],
+            "sp:filters:set-cover": ["silver", "filterSetCover"],
+            "sp:filters:open-folder": ["silver", "filterOpenFolder"],
+            "sp:filters:open-netdisk": ["silver", "filterOpenNetdisk"],
+            "sp:presets:save-current": ["silver", "presetSaveCurrent"],
+            "sp:presets:apply": ["silver", "presetApply"],
+            "sp:presets:export": ["silver", "presetExport"],
+            "sp:presets:import": ["silver", "presetImport"],
+            "sp:presets:remove": ["silver", "presetRemove"],
+            "sp:presets:sync-to-shared": ["silver", "presetSyncToShared"],
+            "sp:presets:adopt-shared": ["silver", "presetAdoptShared"]
           };
           const entry = MAP[channel];
           if (!entry) throw new Error("no method mapping for " + channel);
           const fn = window[entry[0]] && window[entry[0]][entry[1]];
           if (typeof fn !== "function") throw new Error("method missing: " + entry[0] + "." + entry[1]);
+          if (Array.isArray(args) && channel === "sp:filters:set-cover") return fn(...args);
           return fn(args);
         };
         const outs = [];
@@ -826,7 +865,18 @@ async function main() {
   // (a) compare normalized return values
   const normE = normalize(report.sides.electron.result, c1);
   const normT = normalize(report.sides.tauri.result, c2);
-  const returnEqual = JSON.stringify(normE) === JSON.stringify(normT);
+  // key order inside launcher-own JSON objects is accepted as a difference
+  // (lead decision): canonicalize object keys recursively before comparing.
+  const canon = (v) => {
+    if (Array.isArray(v)) return v.map(canon);
+    if (v && typeof v === 'object') {
+      const o = {};
+      for (const k of Object.keys(v).sort()) o[k] = canon(v[k]);
+      return o;
+    }
+    return v;
+  };
+  const returnEqual = JSON.stringify(canon(normE)) === JSON.stringify(canon(normT));
   // (b) compare events
   const evE = normalize(report.sides.electron.events, c1);
   const evT = normalize(report.sides.tauri.events, c2);

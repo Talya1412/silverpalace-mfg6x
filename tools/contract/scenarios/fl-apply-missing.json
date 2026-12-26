@@ -1,0 +1,5 @@
+{
+ "name": "fl-apply-missing",
+ "channel": "sp:filters:apply",
+ "args": "NoSuchPreset.ini"
+}

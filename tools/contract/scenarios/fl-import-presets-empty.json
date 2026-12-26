@@ -1,0 +1,13 @@
+{
+ "name": "fl-import-presets-empty",
+ "channel": "sp:filters:import-presets",
+ "args": [
+  "copy://profile/incoming/random.txt"
+ ],
+ "seedProfile": [
+  {
+   "rel": "incoming/random.txt",
+   "text": "nothing importable here"
+  }
+ ]
+}

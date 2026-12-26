@@ -330,7 +330,7 @@ fn br_params() -> Vec<(&'static str, &'static str)> {
 
 const VE: &[&str] = &["nrscreenshotkey", "nrshotkey", "nrpanelkey", "nrreshademenukey", "nrtogglekey", "nrframegenkey", "nrallkey", "nrpresetkey", "lookpreset", "lookpresetfile"];
 
-fn ri(input: &Map<String, Value>) -> Map<String, Value> {
+pub fn ri(input: &Map<String, Value>) -> Map<String, Value> {
     let mut out = Map::new();
     for (k, v) in input {
         let n = k.trim();
@@ -421,7 +421,7 @@ pub fn builtins() -> Vec<BuiltinPreset> {
     ]
 }
 
-fn builtin_dlss5(passes: &str) -> Map<String, Value> {
+pub fn builtin_dlss5(passes: &str) -> Map<String, Value> {
     let mut out = Map::new();
     for (k, v) in br_params() {
         out.insert(k.to_string(), json!(v));
@@ -430,7 +430,10 @@ fn builtin_dlss5(passes: &str) -> Map<String, Value> {
     ri(&out)
 }
 
-fn documents_dir() -> Option<PathBuf> {
+pub fn documents_dir() -> Option<PathBuf> {
+    if let Some(d) = crate::testenv::var("SILVERNIA_DOCUMENTS_DIR") {
+        return Some(PathBuf::from(d));
+    }
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
@@ -444,7 +447,7 @@ fn documents_dir() -> Option<PathBuf> {
     None
 }
 
-fn shared_dir() -> Option<PathBuf> {
+pub fn shared_dir() -> Option<PathBuf> {
     let la = std::env::var("LOCALAPPDATA").ok()?;
     Some(PathBuf::from(la).join("RenoDX").join("DLSS5").join("Presets"))
 }
@@ -460,7 +463,7 @@ fn ini_section(all: &Map<String, Value>, name: &str) -> Map<String, Value> {
     Map::new()
 }
 
-fn hr(text: &str, fallback_name: &str) -> Option<(String, Map<String, Value>)> {
+pub fn hr(text: &str, fallback_name: &str) -> Option<(String, Map<String, Value>)> {
     let all = crate::ini::parse_all(text);
     let preset_sec = ini_section(&all, "RenoDX DLSS5 preset");
     let name = preset_sec.iter().find(|(k, _)| k.eq_ignore_ascii_case("name")).and_then(|(_, v)| v.as_str().map(|s| s.trim().to_string()));
@@ -514,7 +517,7 @@ fn read_user_preset(dir: &Path, filename: &str) -> Option<(Value, PathBuf)> {
     Some((v, path))
 }
 
-fn iso8601(secs: u64) -> String {
+pub fn iso8601(secs: u64) -> String {
     let days = secs / 86400;
     let rem = secs % 86400;
     let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
@@ -618,7 +621,7 @@ fn to_summary(id: &str, path: &Path, payload: &Value, source: &str, extra: Optio
     Value::Object(out)
 }
 
-fn current_filter(bin_dir: &Path) -> Option<String> {
+pub fn current_filter(bin_dir: &Path) -> Option<String> {
     let ini = bin_dir.join("ReShade.ini");
     let text = crate::status::read_text(&ini)?;
     let preset_path = crate::status::ha(&text, "GENERAL", "PresetPath")?;
@@ -642,9 +645,34 @@ fn current_filter(bin_dir: &Path) -> Option<String> {
     None
 }
 
+
+pub use self::iso8601 as iso8601_pub;
+pub use self::hr as hr_pub;
+pub use self::ri as ri_pub;
+pub use self::builtin_dlss5 as builtin_dlss5_pub;
+pub use self::current_filter as current_filter_pub;
+pub const BUILTIN_CREATED: &str = "2026-12-15T00:00:00.000Z";
+
+pub fn ve_keys() -> &'static [&'static str] {
+    VE
+}
+
+pub fn to_summary_pub(id: &str, path: &std::path::Path, payload: &Value, source: &str) -> Value {
+    to_summary(id, path, payload, source, None)
+}
+
+pub fn presets_status_ctx(user_dir: &std::path::Path, shared: &std::path::Path, bin_dir: Option<&std::path::Path>) -> Value {
+    presets_status_impl(user_dir, shared, bin_dir)
+}
+
 pub fn presets_status(ctx: &Ctx) -> Value {
     let user_dir = documents_dir().unwrap_or_default().join("SilverPalaceToolbox").join("Presets");
     let shared = shared_dir().unwrap_or_default();
+    let bin_hint: Option<std::path::PathBuf> = ctx.game.as_ref().map(|g| g.bin_dir.clone());
+    presets_status_impl(&user_dir, &shared, bin_hint.as_deref())
+}
+
+fn presets_status_impl(user_dir: &std::path::Path, shared: &std::path::Path, bin_dir: Option<&std::path::Path>) -> Value {
     let _ = std::fs::create_dir_all(user_dir.join("DLSS5"));
     let _ = std::fs::create_dir_all(user_dir.join("Full"));
 
@@ -720,8 +748,7 @@ pub fn presets_status(ctx: &Ctx) -> Value {
     let mut out = Map::new();
     out.insert("userDir".into(), json!(user_dir.to_string_lossy()));
     out.insert("sharedDir".into(), json!(shared.to_string_lossy()));
-    let game = ctx.game.clone();
-    let bin = game.as_ref().map(|g| g.bin_dir.clone());
+    let bin = bin_dir.map(|b| b.to_path_buf());
     out.insert("gameReady".into(), json!(bin.is_some()));
     let reshade_ready = bin.as_ref().map(|b| crate::status::file_exists(&b.join("ReShade.ini"))).unwrap_or(false);
     out.insert("reshadeReady".into(), json!(reshade_ready));

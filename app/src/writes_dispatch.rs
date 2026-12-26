@@ -226,6 +226,232 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
     Some(v)
 }
 
+fn filter_events() -> silvernia_core::writes::gfx::orch::Events {
+    silvernia_core::writes::gfx::orch::Events {
+        progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+        log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+    }
+}
+
+/// zod issue JSON, 2-space pretty — the exact text electron surfaces when a
+/// facade zod parse fails (code "io", zh == en == the issues array dump).
+fn zod_issues_error(issues: Vec<Value>) -> Value {
+    let txt = serde_json::to_string_pretty(&Value::Array(issues)).unwrap_or_default();
+    json!({"ok":false,"error":{"code":"io","message":{"zh":txt,"en":txt}}})
+}
+
+fn zed_too_small(min: u64) -> Value {
+    json!({"origin":"string","code":"too_small","minimum":min,"inclusive":true,"path":[],"message":format!("Too small: expected string to have >={} characters", min)})
+}
+
+fn zed_too_big(max: u64) -> Value {
+    json!({"origin":"string","code":"too_big","maximum":max,"inclusive":true,"path":[],"message":format!("Too big: expected string to have <={} characters", max)})
+}
+
+fn zed_regex(pattern: &str) -> Value {
+    json!({"origin":"string","code":"invalid_format","format":"regex","pattern":pattern,"path":[],"message":format!("Invalid string: must match pattern {}", pattern)})
+}
+
+fn filter_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::host::Host, channel: &str, args: &[Value]) -> Option<Value> {
+    use silvernia_core::writes::gfx::filterops as fo;
+    let paths = gfx_paths(ctx);
+    let fctx = fo::FilterOpsCtx {
+        paths: &paths,
+        host,
+        game_bin_dir: env.game.as_ref().map(|g| g.bin_dir.clone()),
+        game_running: env.game_running(),
+    };
+    let ev = filter_events();
+    let a0 = args.first().cloned().unwrap_or(Value::Null);
+    let invalid = || json!({"ok":false,"error":{"code":"validation","message":{"zh":"invalid string","en":"invalid string"}}});
+    // channels whose facade returns the post-op filters status
+    let with_status = |r: silvernia_core::writes::gfx::dlss5::PR<Value>| -> Value {
+        match r {
+            Ok(_) => silvernia_core::filters::filters_status(ctx),
+            Err(e) => e.envelope(),
+        }
+    };
+    let v = match channel {
+        "sp:filters:sync" => with_status(fo::sync(&fctx, &ev)),
+        "sp:filters:apply" => {
+            let Some(preset) = a0.as_str() else { return Some(invalid()) };
+            let lower = preset.to_lowercase();
+            let body = if lower.starts_with("user/") { &preset[5..] } else { preset };
+            let regex_ok = !body.is_empty()
+                && !body.contains('/')
+                && !body.contains('\\')
+                && !body.chars().any(|c| ":*?\"<>|".contains(c))
+                && body.len() > 4
+                && body.to_lowercase().ends_with(".ini");
+            let mut issues = Vec::new();
+            if preset.len() < 5 {
+                issues.push(zed_too_small(5));
+            }
+            if preset.len() > 300 {
+                issues.push(zed_too_big(300));
+            }
+            if !regex_ok {
+                issues.push(zed_regex("/^(?:User\\/)?[^/\\\\:*?\"<>|]+\\.ini$/i"));
+            }
+            if !issues.is_empty() {
+                return Some(zod_issues_error(issues));
+            }
+            with_status(fo::apply(&fctx, &ev, preset))
+        }
+        "sp:filters:import-pack" => {
+            let Some(path) = a0.as_str() else { return Some(invalid()) };
+            if path.is_empty() {
+                return Some(invalid());
+            }
+            with_status(fo::import_pack(&fctx, &ev, path))
+        }
+        "sp:filters:browse-pack" => with_status(fo::browse_pack(&fctx, &ev)),
+        "sp:filters:remove-pack" => with_status(fo::remove_pack(&fctx, &ev)),
+        "sp:filters:import-presets" => {
+            let Some(arr) = a0.as_array() else { return Some(invalid()) };
+            if arr.is_empty() || arr.len() > 64 {
+                return Some(invalid());
+            }
+            let inputs: Vec<String> = arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
+            if inputs.len() != arr.len() || inputs.iter().any(|x| x.is_empty() || x.len() > 1024) {
+                return Some(invalid());
+            }
+            match fo::import_presets(&fctx, &ev, &inputs) {
+                Ok(report) => json!({"report": report, "status": silvernia_core::filters::filters_status(ctx)}),
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:filters:browse-presets" => {
+            let picked = host.pick(&silvernia_core::host::PickOptions {
+                title: "选择 ReShade 预设（.ini）或带预设和着色器的压缩包".into(),
+                filters: vec![("预设或压缩包".into(), vec!["ini".into(), "zip".into(), "7z".into(), "rar".into()])],
+                default_path: None,
+                multi: true,
+                directory: false,
+            });
+            match picked {
+                Ok(Some(paths)) if !paths.is_empty() => {
+                    let inputs: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+                    match fo::import_presets(&fctx, &ev, &inputs) {
+                        Ok(report) => json!({"report": report, "status": silvernia_core::filters::filters_status(ctx)}),
+                        Err(e) => e.envelope(),
+                    }
+                }
+                _ => Value::Null,
+            }
+        }
+        "sp:filters:remove-user-preset" => {
+            let Some(name) = a0.as_str() else { return Some(invalid()) };
+            if name.is_empty() {
+                return Some(invalid());
+            }
+            with_status(fo::remove_user_preset(&fctx, &ev, name))
+        }
+        "sp:filters:set-cover" => {
+            let Some(preset) = a0.as_str() else { return Some(invalid()) };
+            if preset.is_empty() {
+                return Some(invalid());
+            }
+            let data = args.get(1).map(|v| if v.is_null() { None } else { v.as_str() }).flatten();
+            with_status(fo::set_cover(&fctx, preset, data))
+        }
+        "sp:filters:open-folder" => {
+            let which = a0.as_str().unwrap_or("");
+            if which != "presets" && which != "user" {
+                return Some(invalid());
+            }
+            match fo::open_folder(&fctx, which) {
+                Ok(v) => v,
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:filters:open-netdisk" => match fo::open_netdisk(&fctx) {
+            Ok(v) => v,
+            Err(e) => e.envelope(),
+        },
+        _ => return None,
+    };
+    Some(v)
+}
+
+fn preset_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::host::Host, channel: &str, args: &[Value]) -> Option<Value> {
+    use silvernia_core::writes::gfx::filterops as fo;
+    use silvernia_core::writes::gfx::presetops as po;
+    let paths = gfx_paths(ctx);
+    let fctx = fo::FilterOpsCtx {
+        paths: &paths,
+        host,
+        game_bin_dir: env.game.as_ref().map(|g| g.bin_dir.clone()),
+        game_running: env.game_running(),
+    };
+    let ev = filter_events();
+    let (engine, max_mult) = silvernia_core::status::current_profile(ctx);
+    let documents = silvernia_core::presets::documents_dir().unwrap_or_default();
+    let user_dir = documents.join("SilverPalaceToolbox").join("Presets");
+    let shared_dir = silvernia_core::presets::shared_dir().unwrap_or_default();
+    let pctx = po::PresetOpsCtx { filters: &fctx, user_dir, shared_dir, engine, max_multiplier: max_mult };
+    let a0 = args.first().cloned().unwrap_or(Value::Null);
+    let invalid = || json!({"ok":false,"error":{"code":"validation","message":{"zh":"invalid string","en":"invalid string"}}});
+    let v = match channel {
+        "sp:presets:save-current" => match po::save_current(&pctx, &ev, &a0) {
+            Ok(v) => v,
+            Err(e) => e.envelope(),
+        },
+        "sp:presets:apply" => {
+            let Some(id) = a0.as_str() else { return Some(invalid()) };
+            match po::apply(&pctx, &ev, id) {
+                Ok(v) => v,
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:presets:export" => {
+            let Some(id) = a0.as_str() else { return Some(invalid()) };
+            let Some(dest) = args.get(1).and_then(|x| x.as_str()) else { return Some(invalid()) };
+            match po::export_to(&pctx, &ev, id, dest) {
+                Ok(v) => v,
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:presets:import" => {
+            let inputs: Vec<String> = if let Some(arr) = a0.as_array() {
+                arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()
+            } else if let Some(s) = a0.as_str() {
+                vec![s.to_string()]
+            } else {
+                return Some(invalid());
+            };
+            match po::import_files(&pctx, &ev, &inputs) {
+                Ok(v) => v,
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:presets:remove" => {
+            let Some(id) = a0.as_str() else { return Some(invalid()) };
+            match po::remove(&pctx, &ev, id) {
+                Ok(v) => v,
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:presets:sync-to-shared" => {
+            let Some(id) = a0.as_str() else { return Some(invalid()) };
+            match po::sync_to_shared(&pctx, &ev, id) {
+                Ok(v) => v,
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:presets:adopt-shared" => {
+            let Some(id) = a0.as_str() else { return Some(invalid()) };
+            match po::adopt_shared(&pctx, &ev, id) {
+                Ok(v) => v,
+                Err(e) => e.envelope(),
+            }
+        }
+        _ => return None,
+    };
+    Some(v)
+}
+
+
 /// Returns Some(response) when the channel is a write channel we implement.
 pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Value> {
     let ctx = ctx_of(state);
@@ -233,6 +459,34 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
     let host = host.as_ref();
     let a0 = args.first().cloned().unwrap_or(Value::Null);
     let env = env_for(&ctx, host);
+    if matches!(
+        channel,
+        "sp:filters:sync"
+            | "sp:filters:apply"
+            | "sp:filters:import-pack"
+            | "sp:filters:browse-pack"
+            | "sp:filters:remove-pack"
+            | "sp:filters:import-presets"
+            | "sp:filters:browse-presets"
+            | "sp:filters:remove-user-preset"
+            | "sp:filters:set-cover"
+            | "sp:filters:open-folder"
+            | "sp:filters:open-netdisk"
+    ) {
+        return filter_dispatch(&env, &ctx, host, channel, args);
+    }
+    if matches!(
+        channel,
+        "sp:presets:save-current"
+            | "sp:presets:apply"
+            | "sp:presets:export"
+            | "sp:presets:import"
+            | "sp:presets:remove"
+            | "sp:presets:sync-to-shared"
+            | "sp:presets:adopt-shared"
+    ) {
+        return preset_dispatch(&env, &ctx, host, channel, args);
+    }
     if matches!(
         channel,
         "sp:toolbox:install"

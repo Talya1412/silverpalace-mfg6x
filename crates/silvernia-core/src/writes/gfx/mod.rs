@@ -9,3 +9,6 @@ pub mod modules;
 pub mod orch;
 pub mod install;
 pub mod filters;
+pub mod filterops;
+pub mod presetops;
+pub mod keyfmt;

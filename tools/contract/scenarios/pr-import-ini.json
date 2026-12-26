@@ -1,0 +1,31 @@
+{
+ "name": "pr-import-ini",
+ "channel": "sp:presets:import",
+ "args": [
+  "copy://profile/incoming/NativeLook.ini"
+ ],
+ "seedProfile": [
+  {
+   "rel": "incoming/NativeLook.ini",
+   "text": "[RenoDX DLSS5 preset]\r\nName=NativeLook\r\nVersion=1\r\nNRPasses=1\r\nNRFrameGen=0\r\n"
+  }
+ ],
+ "seedGame": [
+  {
+   "rel": "SilverPalace/Binaries/Win64/ReShade.ini",
+   "text": "[GENERAL]\r\nPresetPath=.\\DLSS5-XeFG-ReShade\\Presets\\Disabled.ini\r\n\r\n[RenoDX.DLSS5]\r\nNRFrameGen=1\r\nNRPasses=2\r\nNRResolutionScale=1\r\nNeuralUplift=1\r\n"
+  }
+ ],
+ "seedGameDelete": [
+  "SilverPalace/Binaries/Win64/d3d12.dll",
+  "SilverPalace/Binaries/Win64/dxgi.dll",
+  "SilverPalace/Binaries/Win64/ReShade.ini",
+  "SilverPalace/Binaries/Win64/ReShade.log",
+  "SilverPalace/Binaries/Win64/ReShade.ini.v12-backup",
+  "SilverPalace/Binaries/Win64/sp-dlss5-install.json",
+  "SilverPalace/Binaries/Win64/.sp-dlss5",
+  "SilverPalace/Binaries/Win64/DLSS5-XeFG-ReShade",
+  "SilverPalace/Binaries/Win64/dlss5-nr-runtime",
+  "SilverPalace/Binaries/Win64/fgstats"
+ ]
+}

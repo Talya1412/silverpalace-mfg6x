@@ -1,0 +1,21 @@
+{
+ "name": "fl-import-presets-folder",
+ "channel": "sp:filters:import-presets",
+ "args": [
+  "copy://profile/incoming/fpack"
+ ],
+ "seedProfile": [
+  {
+   "rel": "incoming/fpack/Presets/Folder Look.ini",
+   "text": "Techniques=AdaptiveSharpen@AdaptiveSharpen.fx,NoSuch@MissingCustom.fx\r\nTechniqueSorting=AdaptiveSharpen\r\n\r\n[AdaptiveSharpen.fx]\r\nSharpening=0.500000\r\n"
+  },
+  {
+   "rel": "incoming/fpack/Shaders/Sub/Nested.fx",
+   "text": "// test shader\nvoid main(){}\n"
+  },
+  {
+   "rel": "incoming/fpack/Textures/tex.png",
+   "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGJgAQAAAP//AwAABgAFV7+r1AAAAABJRU5ErkJggg=="
+  }
+ ]
+}

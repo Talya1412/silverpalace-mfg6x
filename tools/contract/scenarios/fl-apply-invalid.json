@@ -1,0 +1,5 @@
+{
+ "name": "fl-apply-invalid",
+ "channel": "sp:filters:apply",
+ "args": "x"
+}

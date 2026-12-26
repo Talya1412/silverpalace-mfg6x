@@ -221,6 +221,21 @@ pub fn ma(p: &Path, text: &str) -> PR<()> {
     result
 }
 
+/// binary variant of `MA` — atomic write of raw bytes (covers/images).
+pub fn ma_bytes(p: &Path, bytes: &[u8]) -> PR<()> {
+    ensure_parent(p)?;
+    let tmp = tmp_sibling(p);
+    let result = (|| -> PR<()> {
+        std::fs::write(&tmp, bytes).map_err(|e| io_p("write", p, &e))?;
+        std::fs::rename(&tmp, p).map_err(|e| io_p("rename", p, &e))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// `ZA` — write JSON 4-space indented with a trailing CRLF, via MA.
 pub fn za(p: &Path, v: &Value) -> PR<()> {
     let mut s = serde_json::to_string_pretty(v).map_err(|e| P::new("io", e.to_string(), e.to_string()))?;

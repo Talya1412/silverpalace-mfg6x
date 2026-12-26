@@ -1,0 +1,15 @@
+{
+ "name": "fl-remove-user-preset",
+ "channel": "sp:filters:remove-user-preset",
+ "args": "User/MyLook.ini",
+ "seedProfile": [
+  {
+   "rel": "modules/silver/reshade-filters-user/Presets/MyLook.ini",
+   "text": "Techniques=AdaptiveSharpen@AdaptiveSharpen.fx,NoSuch@MissingCustom.fx\r\nTechniqueSorting=AdaptiveSharpen\r\n\r\n[AdaptiveSharpen.fx]\r\nSharpening=0.500000\r\n"
+  },
+  {
+   "rel": "modules/silver/reshade-filters-user/Covers/User__MyLook.png",
+   "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGJgAQAAAP//AwAABgAFV7+r1AAAAABJRU5ErkJggg=="
+  }
+ ]
+}

@@ -482,6 +482,16 @@ fn read_memo(ctx: &Ctx, root: &Path) -> Value {
     cfg.get("games").and_then(|g| g.get(&key)).cloned().unwrap_or_else(|| json!({}))
 }
 
+
+/// `currentProfile` equivalent — the (engine, maxMultiplier) pair the preset
+/// system consults, derived from gpu detection + the active quality tier.
+pub fn current_profile(ctx: &Ctx) -> (Option<String>, i64) {
+    let gpu = gpu_detect();
+    let packs = installed_quality_packs(ctx);
+    let tier = active_tier(ctx, gpu.tier.as_deref(), &packs);
+    profile_for(tier.as_deref())
+}
+
 pub fn toolbox_status(ctx: &Ctx, silver: bool) -> Value {
     let gpu = gpu_detect();
     let cfg = crate::config::load_ctx(ctx);
