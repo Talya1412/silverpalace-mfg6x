@@ -1,0 +1,11 @@
+{
+ "channel": "sp:toolbox:vi-disable",
+ "name": "vi-disable",
+ "seedLocalAppdata": [
+  {"rel": "SilverPalaceManager/vimod_stash/pakchunk99999-ViMod-WindowsClient_99_P.pak", "text": "PAK-TEST-CONTENT"},
+  {"rel": "SilverPalaceManager/vimod_stash/xinput1_4.dll", "text": "DLL-TEST-CONTENT"}
+ ],
+ "pre": [
+  {"channel": "sp:toolbox:vi-enable", "args": null}
+ ]
+}

@@ -426,6 +426,7 @@ async function main() {
       else fs.writeFileSync(fp, val.text || '', 'utf8');
     };
     for (const sf of (SC.seedProfile || [])) seedRoot(sf.rel, sf, path.join(copy, 'profile'));
+    for (const sf of (SC.seedLocalAppdata || [])) seedRoot(sf.rel, sf, path.join(copy, 'localappdata'));
     for (const rel of (SC.seedGameDelete || [])) {
       // deletion seeds: remove fixture files so scenarios can start from a
       // cleaner state than the shipped fixture (rels use '/' separators)
@@ -542,6 +543,7 @@ async function main() {
   env1.SP_DOCUMENTS_DIR = path.join(c1, 'documents');
   env1.SILVERNIA_DOCUMENTS_DIR = path.join(c1, 'documents');
   env1.LOCALAPPDATA = path.join(c1, 'localappdata');
+  env1.SLN_HELPER_RECORD = path.join(c1, 'hostlog.jsonl');
   env1.TEMP = env1.TMP = path.join(work, 'tmp-side1');
   for (const d of [env1.LOCALAPPDATA, env1.TEMP]) fs.mkdirSync(d, { recursive: true });
   env1.SP_TEST_OFFLINE = SC.offlineFlag || '';
@@ -553,9 +555,12 @@ async function main() {
   env2.SP_DOCUMENTS_DIR = path.join(c2, 'documents');
   env2.SILVERNIA_DOCUMENTS_DIR = path.join(c2, 'documents');
   env2.LOCALAPPDATA = path.join(c2, 'localappdata');
+  env2.SLN_HELPER_RECORD = path.join(c2, 'hostlog.jsonl');
   env2.TEMP = env2.TMP = path.join(work, 'tmp-side2');
   for (const d of [env2.LOCALAPPDATA, env2.TEMP]) fs.mkdirSync(d, { recursive: true });
   env2.SLN_HOST_LOG = path.join(c2, 'hostlog.jsonl');
+  // sp-helper launch recording (vi-setup/vi-open-app/fast-launch shell launches):
+  // the helper is the same binary on both sides; records instead of UAC/app starts.
   if (SC.hostScript) {
     const hsPath = path.join(c2, 'hostscript.json');
     fs.writeFileSync(hsPath, JSON.stringify(SC.hostScript));
@@ -708,10 +713,19 @@ async function main() {
             "sp:toolbox:set-frame-source": ["silver", "setFrameSource"],
             "sp:toolbox:set-reshade-proxy": ["silver", "setReShadeProxy"],
             "sp:toolbox:set-freecam-dither": ["silver", "setFreeCamDither"],
+          "sp:toolbox:vi-enable": ["silver", "viEnable"],
+          "sp:toolbox:vi-disable": ["silver", "viDisable"],
             "sp:toolbox:set-ray-tracing": ["silver", "setRayTracing"],
             "sp:toolbox:set-low-latency": ["silver", "setLowLatency"],
             "sp:toolbox:set-fast-boot": ["silver", "setFastBoot"],
             "sp:toolbox:consolidate-ingame": ["silver", "consolidateInGame"],
+          "sp:toolbox:vi-enable": ["silver", "viEnable"],
+          "sp:toolbox:vi-disable": ["silver", "viDisable"],
+          "sp:toolbox:vi-setup": ["silver", "viSetup"],
+          "sp:toolbox:vi-open-app": ["silver", "viOpenApp"],
+          "sp:toolbox:vi-config-set": ["silver", "viConfigSet"],
+          "sp:toolbox:launch": ["silver", "launch"],
+          "sp:toolbox:fast-launch": ["silver", "fastLaunch"],
             "sp:toolbox:save-freecam-config": ["silver", "saveFreeCamConfig"],
             "sp:toolbox:install": ["silver", "install"],
             "sp:toolbox:recover": ["silver", "recover"],
@@ -805,6 +819,8 @@ async function main() {
           "sp:toolbox:remove-module": ["silver", "removeModule"],
           "sp:toolbox:select-gpu-pack": ["silver", "selectGpuPack"],
           "sp:toolbox:set-freecam-dither": ["silver", "setFreeCamDither"],
+          "sp:toolbox:vi-enable": ["silver", "viEnable"],
+          "sp:toolbox:vi-disable": ["silver", "viDisable"],
           "sp:toolbox:save-freecam-config": ["silver", "saveFreeCamConfig"],
           "sp:toolbox:install-mfg6x": ["silver", "installMfg6x"],
           "sp:toolbox:uninstall-mfg6x": ["silver", "uninstallMfg6x"]

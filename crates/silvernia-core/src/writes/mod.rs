@@ -12,6 +12,7 @@ pub mod keys;
 pub mod wsopen;
 pub mod extra_install;
 pub mod toolbox_small;
+pub mod vichan;
 pub mod wsinstall;
 pub mod spf;
 pub mod gfx;

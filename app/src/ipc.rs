@@ -36,6 +36,11 @@ registry!(
     "sp:toolbox:diagnostics", Read, Ported;
     "sp:toolbox:freecam-config", Read, Ported;
     "sp:toolbox:vi-config-get", Read, Ported;
+    "sp:toolbox:vi-enable", Write, Ported;
+    "sp:toolbox:vi-disable", Write, Ported;
+    "sp:toolbox:vi-setup", Write, Ported;
+    "sp:toolbox:vi-open-app", Write, Ported;
+    "sp:toolbox:vi-config-set", Write, Ported;
     "sp:toolbox:vi-manifest", Read, Ported;
     "sp:toolbox:mods", Read, Ported;
     "sp:toolbox:fast-launch", Write, Pending;

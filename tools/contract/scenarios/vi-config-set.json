@@ -1,0 +1,5 @@
+{
+ "channel": "sp:toolbox:vi-config-set",
+ "name": "vi-config-set",
+ "args": {"uidHide": true, "uidReplace": false, "uidText": "", "fontKind": "stock", "fontId": "be-vietnam-pro", "fontPath": "", "fontSizePct": 100}
+}

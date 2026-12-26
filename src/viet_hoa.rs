@@ -16,6 +16,33 @@ fn to_wide(s: &str) -> Vec<u16> {
 /// the standard UAC prompt instead of failing with `ERROR_ELEVATION_REQUIRED`
 /// (os error 740), and without inheriting stdout/stderr pipes.
 pub fn shell_launch(exe: &Path, work_dir: Option<&Path>) -> Result<(), String> {
+    // test hook: SLN_HELPER_RECORD=<file> records the launch as a JSON line instead
+    // of shell-executing - harness copies must never start the real vi-tools app,
+    // installer, or trigger a UAC prompt. Both sides run this same binary, so the
+    // hook is symmetric.
+    if let Ok(log) = std::env::var("SLN_HELPER_RECORD") {
+        if !log.is_empty() {
+            fn jesc(t: &str) -> String {
+                let mut out = String::with_capacity(t.len() + 2);
+                for c in t.chars() {
+                    match c {
+                        '"' => out.push_str("\""),
+                        '\\' => out.push_str("\\\\"),
+                        c if (c as u32) < 0x20 => out.push(' '),
+                        c => out.push(c),
+                    }
+                }
+                out
+            }
+            let cwd = work_dir.map(|d| format!("\"{}\"", jesc(&d.to_string_lossy()))).unwrap_or_else(|| "null".to_string());
+            let line = format!("{{\"op\":\"shell_launch\",\"exe\":\"{}\",\"cwd\":{}}}\n", jesc(&exe.to_string_lossy()), cwd);
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+                let _ = f.write_all(line.as_bytes());
+            }
+            return Ok(());
+        }
+    }
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
     use windows::Win32::System::Com::{

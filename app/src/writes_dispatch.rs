@@ -214,6 +214,77 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
             let r = orch::remove_module(&mctx, id, &ev);
             pr_value(r, ctx)
         }
+        "sp:toolbox:vi-enable" | "sp:toolbox:vi-disable" => {
+            use silvernia_core::writes::vichan as vc;
+            let enable = channel.ends_with("vi-enable");
+            let root = match vc::ms_require_game(ctx.game.as_ref().map(|g| g.root.as_path())) {
+                Ok(r) => r,
+                Err(e) => return Some(e.envelope()),
+            };
+            let Some(res) = silvernia_core::status::resources_dir() else {
+                return Some(silvernia_core::writes::gfx::dlss5::P::new("missing-payload", "未找到内置 Rust 核心助手（sp-helper.exe）。", "Không tìm thấy công cụ lõi Rust (sp-helper.exe) đi kèm.").envelope());
+            };
+            let r = if enable { vc::vi_enable(&res, &root) } else { vc::vi_disable(&res, &root) };
+            match r {
+                Ok(t) => {
+                    if enable {
+                        filter_events().log(&format!("越南语汉化：{}", t), &format!("Việt hóa game: {}", t));
+                    } else {
+                        filter_events().log(&format!("已关闭越南语汉化：{}", t), &format!("Đã tắt Việt hóa game: {}", t));
+                    }
+                    silvernia_core::status::toolbox_status(ctx, true)
+                }
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:toolbox:vi-setup" => {
+            use silvernia_core::writes::vichan as vc;
+            let Some(res) = silvernia_core::status::resources_dir() else {
+                return Some(silvernia_core::writes::gfx::dlss5::P::new("missing-payload", "未找到内置 Rust 核心助手（sp-helper.exe）。", "Không tìm thấy công cụ lõi Rust (sp-helper.exe) đi kèm.").envelope());
+            };
+            match vc::vi_setup(&res) {
+                Ok(t) => {
+                    filter_events().log(&format!("已启动 SilverPalaceTools 越南语安装程序：{}", t), &format!("Đã tải và mở bộ cài SilverPalaceTools Việt hóa: {}", t));
+                    silvernia_core::status::toolbox_status(ctx, true)
+                }
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:toolbox:vi-open-app" => {
+            use silvernia_core::writes::vichan as vc;
+            let Some(res) = silvernia_core::status::resources_dir() else {
+                return Some(silvernia_core::writes::gfx::dlss5::P::new("missing-payload", "未找到内置 Rust 核心助手（sp-helper.exe）。", "Không tìm thấy công cụ lõi Rust (sp-helper.exe) đi kèm.").envelope());
+            };
+            match vc::vi_open_app(&res) {
+                Ok(t) => {
+                    filter_events().log(&format!("已打开 SilverPalaceTools：{}", t), "Đã mở ứng dụng SilverPalaceTools Việt hóa.");
+                    json!({"ok": true})
+                }
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:toolbox:vi-config-set" => {
+            use silvernia_core::writes::vichan as vc;
+            let root = match vc::ms_require_game(ctx.game.as_ref().map(|g| g.root.as_path())) {
+                Ok(r) => r,
+                Err(e) => return Some(e.envelope()),
+            };
+            let Some(res) = silvernia_core::status::resources_dir() else {
+                return Some(silvernia_core::writes::gfx::dlss5::P::new("missing-payload", "未找到内置 Rust 核心助手（sp-helper.exe）。", "Không tìm thấy công cụ lõi Rust (sp-helper.exe) đi kèm.").envelope());
+            };
+            let obj = if a0.is_object() { a0.clone() } else { json!({}) };
+            match vc::vi_config_set(&res, &root, &obj) {
+                Ok(msg) => {
+                    filter_events().log(&msg, &msg);
+                    let cfg = vc::vi_config_get(&res, Some(&root)).unwrap_or(Value::Null);
+                    let mut out = silvernia_core::status::toolbox_status(ctx, true);
+                    // electron shape: {ok:!0, message, status, config} — status nested, not top-level
+                    out = json!({"ok": true, "message": msg, "status": out, "config": cfg});
+                    out
+                }
+                Err(e) => e.envelope(),
+            }
+        }
         "sp:toolbox:cancel" => orch::cancel_module_download(),
         "sp:toolbox:open-module-netdisk" => {
             let id = a0.as_str().unwrap_or("");
@@ -517,6 +588,11 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
             | "sp:toolbox:remove-module"
             | "sp:toolbox:cancel"
             | "sp:toolbox:open-module-netdisk"
+            | "sp:toolbox:vi-enable"
+            | "sp:toolbox:vi-disable"
+            | "sp:toolbox:vi-setup"
+            | "sp:toolbox:vi-open-app"
+            | "sp:toolbox:vi-config-set"
     ) {
         return gfx_dispatch(&env, &ctx, host, channel, &a0);
     }
