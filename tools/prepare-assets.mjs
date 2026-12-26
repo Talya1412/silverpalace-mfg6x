@@ -81,7 +81,7 @@ const manifest = loadManifest();
 const silverOut = path.join(repoRoot, 'app', 'resources', 'silver');
 fs.rmSync(silverOut, { recursive: true, force: true });
 
-const trees = ['mod-loader', 'HotReload', 'freecam-dither', 'anti-dither', 'mfg6x'];
+const trees = ['mod-loader', 'HotReload', 'freecam-dither', 'anti-dither', 'mfg6x', 'filters', 'addons', 'scripts'];
 const written = new Map();
 for (const tree of trees) {
   const srcDir = path.join(appDir, 'resources', 'silver', tree);

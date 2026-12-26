@@ -42,7 +42,7 @@ impl std::error::Error for P {}
 
 pub type PR<T> = Result<T, P>;
 
-fn io_p(ctx: &str, path: &Path, e: &std::io::Error) -> P {
+pub fn io_p(ctx: &str, path: &Path, e: &std::io::Error) -> P {
     // lt() wraps: `${op} failed: ${path} (${message})` on the message, code stays io-ish.
     P::new("io", format!("{} failed: {} ({})", ctx, path.display(), e), format!("{} failed: {} ({})", ctx, path.display(), e))
 }

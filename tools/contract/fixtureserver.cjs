@@ -58,8 +58,8 @@ function dlss5Entries(salt) {
   const b = (x) => Buffer.from(x + salt, 'utf8');
   const ini = [
     '[GENERAL]',
-    'EffectSearchPaths=.\reshade-shaders\Shaders',
-    'PresetPath=.\ReShadePreset.ini',
+    'EffectSearchPaths=.\\reshade-shaders\\Shaders',
+    'PresetPath=.\\ReShadePreset.ini',
     '',
     '[RenoDX.DLSS5]',
     'NRFrameGen=1',

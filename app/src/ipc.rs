@@ -215,6 +215,13 @@ pub fn init(app: &AppHandle) {
         let ctx_e = silvernia_core::readers::Ctx { user_data: user_data.clone(), game: game.clone() };
         silvernia_core::readers::write_startup_events(&ctx_e, &toolbox_dir, !cfg!(debug_assertions));
     }
+    // Electron startup: `G.installBundled(resourcesDir/filters/<sppack>, false)`
+    // — install the bundled filter pack when newer than the installed one.
+    {
+        let paths = silvernia_core::writes::gfx::orch::GfxPaths::for_user_data(&user_data);
+        let bundled = paths.resources_dir.join("filters").join("reshade-filters-1.0.4.sppack");
+        silvernia_core::writes::gfx::filters::install_bundled(&bundled, &paths.modules_dir);
+    }
     let ctx = silvernia_core::readers::Ctx { user_data, game };
     silvernia_core::agentbridge::start(ctx);
 }

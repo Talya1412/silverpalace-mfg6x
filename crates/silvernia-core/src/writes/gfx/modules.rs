@@ -75,6 +75,7 @@ pub struct PackHeader {
     pub product: String,
     pub id: String,
     pub version: String,
+    pub edition: Option<String>,
     pub entries: Vec<PackEntryMeta>,
 }
 
@@ -148,7 +149,13 @@ fn parse_header(v: &Value) -> Option<PackHeader> {
     if product != "sp-filters-patch" && entries.is_empty() {
         return None;
     }
-    Some(PackHeader { product: product.to_string(), id: id.to_string(), version: version.to_string(), entries })
+    // edition: presets/full optional (filter packs)
+    let edition = match obj.get("edition") {
+        None => None,
+        Some(x) if x.as_str() == Some("presets") || x.as_str() == Some("full") => Some(x.as_str().unwrap().to_string()),
+        Some(_) => return None,
+    };
+    Some(PackHeader { product: product.to_string(), id: id.to_string(), version: version.to_string(), edition, entries })
 }
 
 pub struct Sppack {

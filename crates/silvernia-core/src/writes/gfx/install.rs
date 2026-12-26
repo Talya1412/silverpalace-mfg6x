@@ -223,7 +223,7 @@ pub fn install_locked(ctx: &InstallCtx, events: &Events, app_version: &str) -> P
     let dirs = Dirs { game_dir: &i, runtime_dir: &runtime, streamline_dir: Some(&streamline) };
     let wh = make_wh(&store, &tier, &cfg, &root);
     if status == "interrupted" {
-        wh.recover(&dirs, &mut |_| {})?;
+        wh.recover(&dirs, &mut |m: &str| events.log(m, m))?;
         events.log("已回滚中断的安装。", "Đã hoàn tác lần cài đặt bị gián đoạn.");
     }
     let status = status_of(&i);
@@ -237,14 +237,14 @@ pub fn install_locked(ctx: &InstallCtx, events: &Events, app_version: &str) -> P
             validate_store(&store)?;
             let before = st_scan(&i);
             ot_restore_signfix(&i, ctx.host)?;
-            wh.uninstall(&dirs, &mut |_| {})?;
+            wh.uninstall(&dirs, &mut |m: &str| events.log(m, m))?;
             // new user-preserved files: trash propagates (Electron awaits)
             for r in st_scan(&i) {
                 if !before.iter().any(|b| b == &r) {
                     ctx.host.trash(&r).map_err(|e| P::new("io", format!("无法移入回收站：{:?}", e), format!("Could not move to the recycle bin: {:?}", e)))?;
                 }
             }
-            wh.install(&dirs, &mut |d, t| events.progress_install(d, t), &mut |_| {})?;
+            wh.install(&dirs, &mut |d, t| events.progress_install(d, t), &mut |m: &str| events.log(m, m))?;
             if !saved.is_empty() {
                 sb_merge_back(&ini, &saved)?;
             }
@@ -256,7 +256,7 @@ pub fn install_locked(ctx: &InstallCtx, events: &Events, app_version: &str) -> P
             if cfg.memo_preexisting(&root).is_none() {
                 cfg.set_memo(&root, &Map::from_iter([(String::from("preexisting"), json!(names))]))?;
             }
-            let count = wh.install(&dirs, &mut |d, t| events.progress_install(d, t), &mut |_| {})?;
+            let count = wh.install(&dirs, &mut |d, t| events.progress_install(d, t), &mut |m: &str| events.log(m, m))?;
             let saved_ini = ctx.paths.reshade_hash_dir(&root).join("ReShade.ini");
             if saved_ini.is_file() {
                 if let Ok(text) = std::fs::read_to_string(&saved_ini) {
@@ -275,6 +275,25 @@ pub fn install_locked(ctx: &InstallCtx, events: &Events, app_version: &str) -> P
     events.progress_reset("install");
     result?;
     apply_reshade_signature(ctx, events, true, &tier);
+    // `hQ.afterReShadeInstall` — verbatim hook position: after the signature
+    // step, before the ini finalizer. Errors inside are caught per-step in the
+    // engine exactly like Electron's `.catch(()=>{})`.
+    {
+        use super::filters;
+        let user_root = ctx.paths.modules_dir.join("reshade-filters-user");
+        let user = filters::scan_user_files(&user_root);
+        // 1.7.6.11 constructs the filter subsystem with addon:"" — the addon
+        // deploy is a no-op in this version.
+        let fdeps = filters::FilterDeps { addon_src: None, modules_dir: &ctx.paths.modules_dir, user: &user };
+        let mut prog = |d: usize, tt: usize| {
+            events.progress_module(d as u64, tt as u64, &format!("正在把滤镜复制到游戏（{} / {}）", d, tt), &format!("Đang chép bộ lọc vào game ({} / {})", d, tt));
+        };
+        let logs = filters::after_reshade_install(&ctx.bin_dir, &fdeps, &mut prog);
+        events.progress_reset("module");
+        for (zh, en) in logs {
+            events.log(&zh, &en);
+        }
+    }
     finalize_ini(ctx, &tier);
     Ok(())
 }
@@ -293,7 +312,9 @@ pub fn archive_game_logs(ctx: &InstallCtx) -> Vec<String> {
         let now = chrono::Utc::now();
         now.format("%Y%m%dT%H%M%S").to_string().replace('T', "-")
     };
-    let root = ctx.paths.data_dir.join("toolbox").join("logs").join(format!("restored-{}", stamp));
+    // Electron: toolboxRoot() = deps.toolboxDir (= <exe_dir>/silver when packaged).
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_else(|| ctx.paths.data_dir.clone());
+    let root = exe_dir.join("silver").join("logs").join(format!("restored-{}", stamp));
     let mut out = Vec::new();
     let mut copy = |src: &Path, rel: &str| {
         if !src.is_file() {
@@ -494,7 +515,7 @@ pub fn restore_locked(ctx: &InstallCtx, events: &Events, opts: &RestoreOpts) -> 
             Ok(rec) => {
                 let proxies: Vec<_> = rec.files.iter().filter(|f| f.scope == "game" && ["dxgi.dll", "d3d12.dll"].contains(&f.name.as_str())).collect();
                 l = proxies.len() == 1 && proxies[0].before.is_none();
-                match wh.uninstall(&dirs, &mut |_| {}) {
+                match wh.uninstall(&dirs, &mut |m: &str| events.log(m, m)) {
                     Ok(skipped) => {
                         problems.extend(skipped);
                         events.log("已按安装记录还原 ReShade DLSS5，被替换的原文件已放回。", "Đã hoàn tác các thay đổi của ReShade DLSS5 và khôi phục các tệp gốc.");
@@ -513,7 +534,7 @@ pub fn restore_locked(ctx: &InstallCtx, events: &Events, opts: &RestoreOpts) -> 
             }
         }
     } else if status == "interrupted" {
-        match wh.recover(&dirs, &mut |_| {}) {
+        match wh.recover(&dirs, &mut |m: &str| events.log(m, m)) {
             Ok(_) => {}
             Err(e) => {
                 problems.push(format!("中断回滚缺少文件：{}", e.zh));
@@ -528,7 +549,26 @@ pub fn restore_locked(ctx: &InstallCtx, events: &Events, opts: &RestoreOpts) -> 
         d = true;
         l = true;
     }
+    // `this.filters?.removeFromGame(s)` — verbatim position: after the status
+    // branches, before the deep-clean scan. Errors are caught and recorded as
+    // problems exactly like Electron's `.catch(h=>(o.push(...),0))`.
     let mut cleaned: Vec<PathBuf> = Vec::new();
+    match super::filters::aq(&i) {
+        Ok(count) => {
+            if count > 0 {
+                let lang = cfg.data.get("lang").and_then(|v| v.as_str()).unwrap_or("en");
+                let label = if lang == "vi" {
+                    format!("Bộ lọc ReShade ({} tệp)", count)
+                } else {
+                    format!("ReShade 滤镜（{} 个文件）", count)
+                };
+                cleaned.push(PathBuf::from(label));
+            }
+        }
+        Err(e) => {
+            problems.push(format!("滤镜清理异常：{}", e.zh));
+        }
+    }
     if opts.deep_clean || d {
         let protected: Vec<String> = cfg.memo_preexisting(&root).unwrap_or_default();
         for h in super::orch::oq_scan(&i, &preserved_before, l, &protected) {
@@ -620,7 +660,7 @@ pub fn recover_locked(ctx: &InstallCtx, events: &Events) -> PR<()> {
     let runtime = ctx.paths.runtime_dir.clone();
     let streamline = ctx.paths.streamline_dir.clone();
     let dirs = Dirs { game_dir: &ctx.bin_dir, runtime_dir: &runtime, streamline_dir: Some(&streamline) };
-    let did = wh.recover(&dirs, &mut |_| {})?;
+    let did = wh.recover(&dirs, &mut |m: &str| events.log(m, m))?;
     if did {
         events.log(
             "已回滚中断的安装，游戏文件已恢复到安装前，现在可以重新安装。",

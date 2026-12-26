@@ -70,6 +70,17 @@ function sha256FileNorm(p, copyRoot) {
   return crypto.createHash('sha256').update(norm, 'utf8').digest('hex');
 }
 
+// nondeterministic name scrubbing: random uuid suffixes (.user-preserved-<32hex>),
+// archive timestamps (restored-<digits>), crash-state moves (.kept-/.stale-<ms>).
+// electron derives these from randomUUID()/Date.now(), so equal behavior still
+// yields different names per side.
+function scrubNondet(rnorm) {
+  return rnorm
+    .replace(/\.user-preserved-[0-9a-f]{32}/g, '.user-preserved-<R>')
+    .replace(/restored-\d{8}-\d{6}/g, 'restored-<T>')
+    .replace(/\.(kept|stale)-\d+/g, '.$1-<T>');
+}
+
 // walk a tree -> map relPath(lower, '/'-separated) -> {sha, size}
 function treeMap(root, ignore) {
   const out = new Map();
@@ -87,7 +98,7 @@ function treeMap(root, ignore) {
       if (ignore.some((ig) => rlow.includes(ig))) continue;
       if (e.isDirectory()) {
         if (!ignore.some((ig) => (rlow + '/').includes(ig))) {
-          const rnorm = normalize(rlow, root) + '/';
+          const rnorm = scrubNondet(normalize(rlow, root)) + '/';
           out.set(rnorm, { sha: '<dir>', size: 0, rel: r });
         }
         walk(full, r);
@@ -98,7 +109,7 @@ function treeMap(root, ignore) {
         } catch {
           sha = '<unreadable>';
         }
-        const rnorm = normalize(rlow, root).replace(/\b[0-9a-f]{64}\b/g, '<H>');
+        const rnorm = scrubNondet(normalize(rlow, root)).replace(/\b[0-9a-f]{64}\b/g, '<H>');
         out.set(rnorm, { sha, size: fs.statSync(full).size, rel: r });
       }
     }
@@ -165,7 +176,7 @@ function normalize(v, copyRoot) {
     s = s.replace(/enc:[A-Za-z0-9+/=]+/g, 'enc:<ENC>');
     // app version is inherently per-side (Electron 1.7.6.11 vs Rust 2.0.0)
     if (s === '1.7.6.11' || s === '2.0.0') return '<VER>';
-    return s;
+    return scrubNondet(s);
   }
   if (Array.isArray(v)) return v.map((x) => normalize(x, copyRoot));
   if (v && typeof v === 'object') {

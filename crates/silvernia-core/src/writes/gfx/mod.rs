@@ -8,3 +8,4 @@ pub mod dlss5;
 pub mod modules;
 pub mod orch;
 pub mod install;
+pub mod filters;
