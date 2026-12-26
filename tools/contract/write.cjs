@@ -299,6 +299,43 @@ async function main() {
       }
     };
     rewriteJsonPaths(path.join(copy, 'profile'));
+    // hard invariant: after preparation NO file anywhere in the copy may still
+    // reference the original fixture paths in ANY encoding (plain/escaped/
+    // forward/case). a hit means either the rewrite missed a variant or a seed
+    // is wrong — continuing would let the apps write into the real fixtures.
+    const assertNoFixtureRefs = (dir) => {
+      const needles = [];
+      for (const base of [SC.fixtureProfile, SC.fixtureGame]) {
+        const B = String.fromCharCode(92);
+        const fwd = base.split(B).join("/");
+        const esc = base.split(B).join(B + B);
+        needles.push([base.toLowerCase(), "plain"]);
+        needles.push([fwd.toLowerCase(), "forward"]);
+        needles.push([esc.toLowerCase(), "escaped"]);
+      }
+      const walk = (d) => {
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          const fp = path.join(d, e.name);
+          if (e.isDirectory()) {
+            if (!/webview|cache|storage|partitions|network|blob/i.test(e.name)) walk(fp);
+            continue;
+          }
+          if (!/\.(json|txt|ini|cfg|log)$/i.test(e.name)) continue;
+          // append-only log artifacts are never read back as paths by either
+          // app — fixture-carried log lines are comparison noise, not leaks
+          if (/(^|[\\/])logs([\\/]|$)/i.test(fp)) continue;
+          let t;
+          try { t = fs.readFileSync(fp, 'utf8').toLowerCase(); } catch { continue; }
+          for (const [n, kind] of needles) {
+            if (t.includes(n)) {
+              throw new Error('fixture-path leak in copy: ' + fp + ' still references original fixture (' + kind + ')');
+            }
+          }
+        }
+      };
+      walk(dir);
+    };
+    assertNoFixtureRefs(copy);
     // also remap the lowercased keys of the games map in both config files
     for (const cfgName of ['config.json', path.join('silver', 'config.json')]) {
       const cfgPath = path.join(copy, 'profile', cfgName);
@@ -721,6 +758,25 @@ async function main() {
   const preIgnore = ignoreListFiltered();
   report.sides.electron = { treeBefore: treeMap(c1, preIgnore) };
   report.sides.tauri = { treeBefore: treeMap(c2, preIgnore) };
+  // fixture immutability snapshots (cheap: file count + total size + newest mtime)
+  const fixtureStamp = (root) => {
+    let count = 0, size = 0, newest = 0;
+    const walk = (d) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const fp = path.join(d, e.name);
+        if (e.isDirectory()) walk(fp);
+        else {
+          const st = fs.statSync(fp);
+          count++; size += st.size; newest = Math.max(newest, st.mtimeMs);
+        }
+      }
+    };
+    walk(root);
+    return count + ':' + size + ':' + newest;
+  };
+  const stampProfile0 = fixtureStamp(SC.fixtureProfile);
+  const stampGame0 = fixtureStamp(SC.fixtureGame);
+
   log('invoking in electron (copy1)');
   const r1 = await invoke(side1.page, port1, c1);
   report.sides.electron = { ...r1, treeBefore: report.sides.electron.treeBefore };
@@ -848,6 +904,11 @@ async function main() {
   report.verdict = verdict;
   const outPath = path.join(work, 'write-report.json');
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
+  if (fixtureStamp(SC.fixtureProfile) !== stampProfile0 || fixtureStamp(SC.fixtureGame) !== stampGame0) {
+    verdict = 'ERR';
+    console.error('FIXTURE MUTATED during the run — a copy leaked writes into the real fixture');
+    report.fixtureMutated = true;
+  }
   console.log(`WRITE-HARNESS ${verdict} channel=${SC.channel} return=${returnEqual ? 'same' : 'DIFF'} events=${eventsEqual ? 'same' : 'DIFF'} treeDiffs=${diffs.length} report=${outPath}`);
   if (!KEEP) {
     // keep the report, drop the copies

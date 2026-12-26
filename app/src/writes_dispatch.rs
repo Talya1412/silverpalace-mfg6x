@@ -115,7 +115,10 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
                 remove_runtime: a0.get("removeRuntime").and_then(|v| v.as_bool()).unwrap_or(false),
                 perfect: a0.get("perfect").and_then(|v| v.as_bool()).unwrap_or(false),
             };
-            pr_value(install::with_lock(&ic, || install::restore_locked(&ic, &ev, &opts).map(|_| Value::Null)), ctx)
+            match install::with_lock(&ic, || install::restore_locked(&ic, &ev, &opts)) {
+                Ok(cleaned) => serde_json::json!({"status": silvernia_core::status::toolbox_status(ctx, true), "cleaned": cleaned}),
+                Err(e) => e.envelope(),
+            }
         }
         "sp:toolbox:restore-signature" => {
             let ic = install_ctx(env, &paths, host)?;
