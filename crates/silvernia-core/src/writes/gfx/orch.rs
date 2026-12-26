@@ -478,29 +478,35 @@ fn ha_get(text: &str, section: &str, key: &str) -> Option<String> {
     pn(text, section).get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
 }
 
-fn ze_is_abs(p: &str) -> bool {
-    regex::Regex::new(r"^(?:[a-zA-Z]:[\\/]|\\\\)").unwrap().is_match(p)
+/// `ZE` — true when the preset path points into the toolbox-managed filter
+/// presets dir (slash-normalized, lowercase). Electron deliberately does NOT
+/// merge such paths back after reinstall — the filter subsystem oQ restores
+/// them instead (and logs the restore).
+fn ze_is_toolbox_preset(p: &str) -> bool {
+    let norm = p.replace('/', "\\").to_lowercase();
+    norm.starts_with(".\\dlss5-xefg-reshade\\presets\\")
 }
 
 /// `SB` — merge user ini bits back after reinstall.
 pub fn sb_merge_back(ini_path: &Path, saved_text: &str) -> PR<()> {
+    // Electron SB uses the same verbatim `ie` as every other ini edit:
+    //   for section of ["RenoDX.DLSS5","FGStats","INPUT"]: e = ie(e, section, pn(saved, section))
+    //   then PresetPath merged only when NOT a toolbox-managed preset path.
+    // No trailing-newline fixup — `ie` already ends the text with exactly one eol.
     let mut text = super::dlss5::te(ini_path).unwrap_or_default();
     for section in ["RenoDX.DLSS5", "FGStats", "INPUT"] {
         let patch = pn(saved_text, section);
         if !patch.is_empty() {
-            text = ie_merge(&text, section, &patch);
+            let entries: Vec<(String, String)> = patch.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect();
+            text = super::settings::ie(&text, section, &entries);
         }
     }
     if let Some(preset) = ha_get(saved_text, "GENERAL", "PresetPath") {
-        if !ze_is_abs(&preset) {
-            text = ie_merge(&text, "GENERAL", &Map::from_iter([(String::from("PresetPath"), json!(preset))]));
+        if !ze_is_toolbox_preset(&preset) {
+            text = super::settings::ie(&text, "GENERAL", &[("PresetPath".to_string(), preset)]);
         }
     }
-    let mut final_text = text;
-    if !final_text.ends_with("\r\n") && !final_text.is_empty() {
-        final_text.push_str("\r\n");
-    }
-    super::dlss5::ma(ini_path, &final_text)
+    super::dlss5::ma(ini_path, &text)
 }
 
 // ---------- signature fix behind Host (WE/Ot/cn) ----------

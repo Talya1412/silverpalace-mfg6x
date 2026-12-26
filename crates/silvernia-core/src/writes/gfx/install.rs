@@ -285,14 +285,7 @@ pub fn install_locked(ctx: &InstallCtx, events: &Events, app_version: &str) -> P
         // 1.7.6.11 constructs the filter subsystem with addon:"" — the addon
         // deploy is a no-op in this version.
         let fdeps = filters::FilterDeps { addon_src: None, modules_dir: &ctx.paths.modules_dir, user: &user };
-        let mut prog = |d: usize, tt: usize| {
-            events.progress_module(d as u64, tt as u64, &format!("正在把滤镜复制到游戏（{} / {}）", d, tt), &format!("Đang chép bộ lọc vào game ({} / {})", d, tt));
-        };
-        let logs = filters::after_reshade_install(&ctx.bin_dir, &fdeps, &mut prog);
-        events.progress_reset("module");
-        for (zh, en) in logs {
-            events.log(&zh, &en);
-        }
+        filters::after_reshade_install(&ctx.bin_dir, &fdeps, events);
     }
     finalize_ini(ctx, &tier);
     Ok(())

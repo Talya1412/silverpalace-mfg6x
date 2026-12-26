@@ -779,61 +779,185 @@ pub struct FilterDeps<'a> {
     pub user: &'a UserFiles,
 }
 
-/// `hQ.afterReShadeInstall` — verbatim hook run at the end of installLocked:
-/// deploy the addon, sync the pack when the deploy manifest is stale, then
-/// restore the previous preset or default to Disabled.
-/// Returns log lines (zh, en) the caller emits, mirroring Electron's deps.log.
-pub fn after_reshade_install(bin_dir: &Path, deps: &FilterDeps, progress: &mut dyn FnMut(usize, usize)) -> Vec<(String, String)> {
-    let mut logs = Vec::new();
+/// `Qi` — display name: basename without the .ini suffix.
+fn qi(name: &str) -> String {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    base.strip_suffix(".ini").or_else(|| base.strip_suffix(".INI")).unwrap_or(base).to_string()
+}
+
+/// `packMeta` — parse the pack's filters.json (zod QQ in Electron; serde here —
+/// invalid/missing yields None exactly like `.safeParse(...).data` + catch).
+fn pack_meta(pack: &FilterPack) -> Option<Value> {
+    if !pack.files.iter().any(|(n, _)| n == "filters.json") {
+        return None;
+    }
+    let text = std::fs::read_to_string(pack.root.join("filters.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    if v.get("schemaVersion").and_then(|x| x.as_u64()) != Some(1) {
+        return None;
+    }
+    Some(v)
+}
+
+/// `hQ.label` — display label for a preset: Disabled special-case, pack-meta
+/// title when present, otherwise the bare display name for both languages.
+fn label(pack: Option<&FilterPack>, preset: &str) -> (String, String) {
+    if preset == JA_OFF {
+        return ("关闭滤镜".to_string(), "Off".to_string());
+    }
+    if !preset.starts_with("User/") {
+        if let Some(p) = pack {
+            if let Some(meta) = pack_meta(p) {
+                if let Some(t) = meta.get("presets").and_then(|x| x.as_object()).and_then(|x| x.get(preset)).and_then(|x| x.get("title")) {
+                    let zh = t.get("zh").and_then(|x| x.as_str()).unwrap_or_default();
+                    let en = t.get("en").and_then(|x| x.as_str()).unwrap_or_default();
+                    if !zh.is_empty() && !en.is_empty() {
+                        return (zh.to_string(), en.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let q = qi(preset);
+    (q.clone(), q)
+}
+
+/// `hQ.followRenames` — verbatim: when the active or recorded preset was
+/// renamed upstream (packMeta `from` lists), follow to the new name; an active
+/// rename is reapplied and logged, a recorded-only rename only updates the
+/// deploy manifest. `log` receives (zh, en) lines in emission order.
+pub fn follow_renames(bin_dir: &Path, pack: Option<&FilterPack>, log: &mut dyn FnMut(String, String)) {
+    let Some(p) = pack else { return };
+    let Some(meta) = pack_meta(p) else { return };
+    let Some(presets) = meta.get("presets").and_then(|x| x.as_object()) else { return };
+    let n = bin_dir.join(FA).join("Presets");
+    // `s(c)` — the rename target for preset `c`, when `c` exists, is not a user
+    // preset, its file is gone from the game, and some pack preset lists it in `from`.
+    let resolve = |c: Option<&String>| -> Option<String> {
+        let c = c?;
+        if c.starts_with("User/") {
+            return None;
+        }
+        if j(&n, c).map(|f| f.exists()).unwrap_or(false) {
+            return None;
+        }
+        let cl = c.to_lowercase();
+        for (name, meta) in presets.iter() {
+            let hit = meta.get("from").and_then(|x| x.as_array()).map(|arr| {
+                arr.iter().filter_map(|x| x.as_str()).any(|f| f.to_lowercase() == cl)
+            }).unwrap_or(false);
+            if hit {
+                return Some(name.clone());
+            }
+        }
+        None
+    };
+    let active = fn_active(bin_dir);
+    if let Some(target) = resolve(active.as_ref()) {
+        if us(bin_dir, &target).is_ok() {
+            let (lzh, _len) = label(pack, &target);
+            log(
+                format!("预设「{}」改名为「{}」（{}），游戏里继续使用它。", qi(active.as_deref().unwrap_or("")), qi(&target), lzh),
+                format!("Cấu hình {} đã đổi tên thành {} và vẫn đang được game sử dụng.", qi(active.as_deref().unwrap_or("")), qi(&target)),
+            );
+        }
+        return;
+    }
+    let manifest = qe(bin_dir).ok().flatten();
+    if let Some(mut m) = manifest {
+        let recorded = m.get("preset").and_then(|x| x.as_str()).map(|x| x.to_string());
+        if let Some(target) = resolve(recorded.as_ref()) {
+            objv(&mut m).insert("preset".into(), json!(target));
+            let _ = jt(bin_dir, &m);
+        }
+    }
+}
+
+/// `hQ.syncIn` — verbatim ordering: nQ copy loop, progress reset, followRenames,
+/// ja, the synced summary log, then the kept-presets log.
+pub fn sync_in(bin_dir: &Path, pack: Option<&FilterPack>, deps: &FilterDeps, events: &super::orch::Events) -> PR<SyncOut> {
+    let mut prog = |d: usize, tt: usize| {
+        events.progress_module(d as u64, tt as u64, &format!("正在把滤镜复制到游戏（{} / {}）", d, tt), &format!("Đang chép bộ lọc vào game ({} / {})", d, tt));
+    };
+    let out = nq(bin_dir, pack, deps.user, &mut prog)?;
+    events.progress_reset("module");
+    {
+        let mut lg = |zh: String, en: String| events.log(&zh, &en);
+        follow_renames(bin_dir, pack, &mut lg);
+    }
+    let _ = ja(bin_dir, deps.addon_src).catch();
+    if out.copied > 0 || out.removed > 0 {
+        events.log(
+            &format!("滤镜已同步到游戏：复制 {} 个文件，移除 {} 个。", out.copied, out.removed),
+            &format!("Đã đồng bộ bộ lọc: chép {} tệp, gỡ {} tệp.", out.copied, out.removed),
+        );
+    }
+    if !out.kept.is_empty() {
+        let labels: Vec<(String, String)> = out.kept.iter().map(|k| label(pack, k)).collect();
+        let zh = labels.iter().map(|l| l.0.clone()).collect::<Vec<_>>().join("、");
+        let en = labels.iter().map(|l| l.1.clone()).collect::<Vec<_>>().join(", ");
+        events.log(
+            &format!("你在游戏里改过的预设已保留：{}。新版另存为「名字 (v版本号)」。", zh),
+            &format!("Cấu hình bạn chỉnh trong game vẫn giữ nguyên: {}. Bản mới lưu riêng bên cạnh.", en),
+        );
+    }
+    Ok(out)
+}
+
+/// `oQ` — verbatim: ensure search paths when the manifest tracks anything,
+/// then reapply the recorded preset when it drifted from the live ini; returns
+/// the preset name only when an actual reapply happened.
+pub fn oq(bin_dir: &Path) -> Option<String> {
+    let m = qe(bin_dir).ok().flatten()?;
+    let has_files = m.get("files").and_then(|x| x.as_object()).map(|x| !x.is_empty()).unwrap_or(false);
+    let has_user = m.get("user").and_then(|x| x.as_object()).map(|x| !x.is_empty()).unwrap_or(false);
+    if has_files || has_user {
+        let _ = ca(bin_dir, true);
+    }
+    let preset = m.get("preset").and_then(|x| x.as_str())?.to_string();
+    if fn_active(bin_dir).as_deref() == Some(preset.as_str()) {
+        return None;
+    }
+    if !bin_dir.join("ReShade.ini").exists() {
+        return None;
+    }
+    if !j(&bin_dir.join(FA).join("Presets"), &preset).map(|f| f.exists()).unwrap_or(false) {
+        return None;
+    }
+    us(bin_dir, &preset).ok()?;
+    Some(preset)
+}
+
+/// `hQ.afterReShadeInstall` — verbatim: deploy the addon, sync the pack when
+/// the deploy manifest is stale, restore the previous preset or default to
+/// Disabled. Emits events in Electron's exact order; every step is caught
+/// exactly where Electron catches.
+pub fn after_reshade_install(bin_dir: &Path, deps: &FilterDeps, events: &super::orch::Events) {
     let _ = ja(bin_dir, deps.addon_src).catch();
     let pack = library_read(deps.modules_dir);
     let manifest = qe(bin_dir).ok().flatten();
     if let Some(p) = &pack {
         if !oa(p, manifest.as_ref()) {
-            match nq(bin_dir, Some(p), deps.user, progress) {
-                Ok(out) => {
-                    if out.copied > 0 || out.removed > 0 {
-                        logs.push((
-                            format!("滤镜已同步到游戏：复制 {} 个文件，移除 {} 个。", out.copied, out.removed),
-                            format!("Đã đồng bộ bộ lọc: chép {} tệp, gỡ {} tệp.", out.copied, out.removed),
-                        ));
-                    }
-                }
-                Err(e) => {
-                    logs.push((
-                        format!("滤镜包没能复制进游戏，可以稍后在「画面滤镜」页点「同步到游戏」：{}", e.zh),
-                        format!("Chưa chép được bộ lọc vào game (hãy nhấn Đồng bộ sau): {}", e.en),
-                    ));
-                }
+            if let Err(e) = sync_in(bin_dir, Some(p), deps, events) {
+                events.log(
+                    &format!("滤镜包没能复制进游戏，可以稍后在「画面滤镜」页点「同步到游戏」：{}", e.zh),
+                    &format!("Chưa chép được bộ lọc vào game (hãy nhấn Đồng bộ sau): {}", e.en),
+                );
             }
         }
     }
-    // oQ: restore the previously selected preset when still present; otherwise
-    // default to Disabled when the pack exists and no preset is recorded.
-    let manifest2 = qe(bin_dir).ok().flatten();
-    let prev = manifest2.as_ref().and_then(|m| m.get("preset")).and_then(|x| x.as_str()).map(|s| s.to_string());
-    let mut restored = false;
-    if let Some(pr) = &prev {
-        let cur = fn_active(bin_dir);
-        if cur.as_deref() != Some(pr.as_str()) {
-            let pf = bin_dir.join(FA).join("Presets").join(pr);
-            if bin_dir.join("ReShade.ini").exists() && pf.exists() {
-                if us(bin_dir, pr).is_ok() {
-                    restored = true;
-                }
-            }
-        } else {
-            restored = true;
+    if let Some(preset) = oq(bin_dir) {
+        let (lzh, len) = label(pack.as_ref(), &preset);
+        events.log(
+            &format!("已恢复之前选的滤镜「{}」。", lzh),
+            &format!("Đã khôi phục bộ lọc đã chọn trước đó: “{}”.", len),
+        );
+    } else {
+        let has_preset = qe(bin_dir).ok().flatten().and_then(|m| m.get("preset").cloned()).map(|x| !x.is_null()).unwrap_or(false);
+        if pack.is_some() && !has_preset {
+            let _ = us(bin_dir, JA_OFF);
         }
     }
-    if restored {
-        if let Some(pr) = &prev {
-            logs.push((format!("已恢复之前选的滤镜「{}」。", pr), format!("Đã khôi phục bộ lọc đã chọn trước đó: “{}”.", pr)));
-        }
-    } else if pack.is_some() && prev.is_none() {
-        let _ = us(bin_dir, JA_OFF);
-    }
-    logs
 }
 
 trait CatchExt<T> {
