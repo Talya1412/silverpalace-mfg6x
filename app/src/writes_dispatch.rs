@@ -54,8 +54,14 @@ fn install_ctx<'a>(
         host,
         bin_dir: game.bin_dir.clone(),
         game_root: game.root.to_string_lossy().to_string(),
-        launcher_exe: None,
+        launcher_exe: game.launcher.clone().map(|p| p.to_string_lossy().to_string()),
         game_running: env.game_running(),
+        lang: silvernia_core::writes::gfx::orch::MsConfig::load(&silvernia_core::writes::gfx::orch::GfxPaths::for_user_data(&env.user_data).data_dir)
+            .data
+            .get("lang")
+            .and_then(|v| v.as_str())
+            .unwrap_or("en")
+            .to_string(),
     })
 }
 
@@ -88,7 +94,7 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
                 progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
                 log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
             };
-            pr_value(install::with_lock(&ic, || install::install_locked(&ic, &ev, app_version, None)), ctx)
+            pr_value(install::with_lock(&ic, || install::install_locked(&ic, &ev, app_version)), ctx)
         }
         "sp:toolbox:recover" => {
             let ic = install_ctx(env, &paths, host)?;
@@ -104,11 +110,23 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
                 progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
                 log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
             };
-            pr_value(install::with_lock(&ic, || install::restore_locked(&ic, &ev)), ctx)
+            let opts = install::RestoreOpts {
+                deep_clean: a0.get("deepClean").and_then(|v| v.as_bool()).unwrap_or(false),
+                remove_runtime: a0.get("removeRuntime").and_then(|v| v.as_bool()).unwrap_or(false),
+                perfect: a0.get("perfect").and_then(|v| v.as_bool()).unwrap_or(false),
+            };
+            pr_value(install::with_lock(&ic, || install::restore_locked(&ic, &ev, &opts).map(|_| Value::Null)), ctx)
         }
         "sp:toolbox:restore-signature" => {
             let ic = install_ctx(env, &paths, host)?;
-            pr_value(install::with_lock(&ic, || install::restore_signature_locked(&ic)), ctx)
+            let mut progress = |v: Value| crate::events::emit("sp:toolbox:on-progress", v);
+            let mut log = |v: Value| crate::events::emit("sp:toolbox:on-log", v);
+            let ev = orch::Events {
+                progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+            };
+            let _ = (&mut progress, &mut log);
+            pr_value(install::with_lock(&ic, || install::restore_signature_locked(&ic, &ev)), ctx)
         }
         "sp:toolbox:select-gpu-pack" => {
             let tier = a0.as_str().unwrap_or("").to_string();
@@ -122,7 +140,7 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
                 let Some(ic) = ic.as_ref() else {
                     return Err(no_game_err());
                 };
-                install::with_lock(ic, || install::install_locked(ic, ev2, app_version, Some(&tier)))
+                install::with_lock(ic, || install::install_locked(ic, ev2, app_version))
             });
             pr_value(r, ctx)
         }
@@ -151,7 +169,7 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
                 let Some(ic) = ic.as_ref() else {
                     return Err(no_game_err());
                 };
-                install::with_lock(ic, || install::install_locked(ic, ev2, app_version, None))
+                install::with_lock(ic, || install::install_locked(ic, ev2, app_version))
             });
             pr_value(r.map(|_| Value::Null), ctx)
         }
@@ -176,7 +194,7 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
                         let Some(ic) = ic.as_ref() else {
                             return Err(no_game_err());
                         };
-                        install::with_lock(ic, || install::install_locked(ic, ev2, app_version, None))
+                        install::with_lock(ic, || install::install_locked(ic, ev2, app_version))
                     });
                     pr_value(r.map(|_| Value::Null), ctx)
                 }

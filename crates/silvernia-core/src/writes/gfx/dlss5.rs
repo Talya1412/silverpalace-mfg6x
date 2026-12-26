@@ -385,6 +385,7 @@ fn ht(scope: &str, name: &str, dirs: &Dirs) -> PR<PathBuf> {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct ManifestFile {
     pub scope: String,
     pub name: String,

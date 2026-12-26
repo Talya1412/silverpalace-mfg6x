@@ -56,6 +56,10 @@ fn parse_reshade_key(v: &str) -> Option<String> {
     Some(nums.iter().take(4).map(|n| n.to_string()).collect::<Vec<_>>().join(","))
 }
 
+pub fn nd_settings_pub(text: Option<&str>) -> Map<String, Value> {
+    nd_settings(text)
+}
+
 fn nd_settings(text: Option<&str>) -> Map<String, Value> {
     let mut a = default_settings();
     let Some(t) = text else { return a };
@@ -319,7 +323,7 @@ impl Sha256Simple {
 
 pub fn resources_dir() -> Option<std::path::PathBuf> {
     #[cfg(debug_assertions)]
-    if let Ok(p) = std::env::var("SILVERNIA_RESOURCES") {
+    if let Some(p) = crate::testenv::var("SILVERNIA_RESOURCES") {
         if !p.is_empty() {
             return Some(std::path::PathBuf::from(p));
         }

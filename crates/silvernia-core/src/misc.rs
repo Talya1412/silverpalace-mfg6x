@@ -90,7 +90,7 @@ pub fn gh_star_status(ctx: &crate::readers::Ctx) -> Value {
 
 pub fn user_data_dir() -> std::path::PathBuf {
     #[cfg(debug_assertions)]
-    if let Ok(p) = std::env::var("AZUR_USERDATA") {
+    if let Some(p) = crate::testenv::var("AZUR_USERDATA") {
         if !p.is_empty() {
             return std::path::PathBuf::from(p.replace('/', "\\"));
         }

@@ -23,8 +23,7 @@ const ALLOWED_HOSTS: &[&str] = &[
 
 fn allowlist_extra() -> Vec<String> {
     // Testing hook: comma-separated extra hosts (e.g. 127.0.0.1 for the local fixture server).
-    std::env::var("SILVERNIA_DL_EXTRA_HOSTS")
-        .ok()
+    crate::testenv::var("SILVERNIA_DL_EXTRA_HOSTS")
         .map(|s| {
             s.split(',')
                 .map(|x| x.trim().to_ascii_lowercase())

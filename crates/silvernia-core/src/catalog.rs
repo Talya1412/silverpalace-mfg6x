@@ -211,11 +211,11 @@ fn azur_slot() -> &'static Mutex<Option<Result<Catalog, String>>> {
 }
 
 pub fn sp_base() -> String {
-    std::env::var("SILVERNIA_SP_UPDATE_BASE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| SP_BASE.to_string())
+    crate::testenv::var("SILVERNIA_SP_UPDATE_BASE").unwrap_or_else(|| SP_BASE.to_string())
 }
 
 pub fn catalog_pubkey() -> String {
-    std::env::var("SILVERNIA_SP_UPDATE_PUBKEY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| PUBKEY_B64.to_string())
+    crate::testenv::var("SILVERNIA_SP_UPDATE_PUBKEY").unwrap_or_else(|| PUBKEY_B64.to_string())
 }
 
 fn fetch_catalog(base: &str, version: &str) -> Result<Catalog, String> {

@@ -129,55 +129,69 @@ impl MsConfig {
         self.write_pub()
     }
 
-    fn memo_key(bin_dir: &Path) -> String {
-        de(&bin_dir.to_string_lossy().to_lowercase())[..24].to_string()
+    /// Electron `key()`: the lowercased root path with trailing slashes
+    /// stripped — the games record is keyed by the path itself, not a hash.
+    pub fn memo_key(root: &str) -> String {
+        root.trim_end_matches(['/', '\\']).to_lowercase()
     }
 
-    fn game_entry(&self, bin_dir: &Path) -> Option<Value> {
-        self.data.get("games")?.as_object()?.get(&Self::memo_key(bin_dir)).cloned()
+    fn game_entry(&self, root: &str) -> Option<Value> {
+        self.data.get("games")?.as_object()?.get(&Self::memo_key(root)).cloned()
     }
 
-    fn set_game_entry(&mut self, bin_dir: &Path, entry: Value) -> PR<()> {
+    /// `setMemo` — merge keys into the entry; null values delete.
+    pub fn set_memo(&mut self, root: &str, patch: &Map<String, Value>) -> PR<()> {
+        let key = Self::memo_key(root);
+        let mut entry = self.game_entry(root).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        for (k, v) in patch {
+            if v.is_null() {
+                entry.shift_remove(k);
+            } else {
+                entry.insert(k.clone(), v.clone());
+            }
+        }
         let g = obj(&mut self.data);
         if !g.contains_key("games") {
             g.insert("games".into(), json!({}));
         }
-        g.get_mut("games").and_then(|v| v.as_object_mut()).unwrap().insert(Self::memo_key(bin_dir), entry);
+        g.get_mut("games").and_then(|v| v.as_object_mut()).unwrap().insert(key, Value::Object(entry));
         self.write_pub()
     }
 
-    pub fn memo(&self, bin_dir: &Path) -> Value {
-        self.game_entry(bin_dir).unwrap_or_else(|| json!({}))
+    pub fn memo(&self, root: &str) -> Value {
+        self.game_entry(root).unwrap_or_else(|| json!({}))
     }
 
-    pub fn memo_patch_pub(&mut self, bin_dir: &Path, key: &str, val: Value) -> PR<()> {
-        let mut entry = self.memo(bin_dir);
-        if !entry.is_object() {
-            entry = json!({});
+    pub fn memo_get(&self, root: &str, key: &str) -> Option<Value> {
+        self.memo(root).get(key).cloned()
+    }
+
+    pub fn memo_preexisting(&self, root: &str) -> Option<Vec<String>> {
+        self.memo(root).get("preexisting").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+    }
+
+    /// `setGpuPack` — falsy/empty deletes the key.
+    pub fn set_gpu_pack_opt(&mut self, tier: Option<&str>) -> PR<()> {
+        let g = obj(&mut self.data);
+        match tier {
+            Some(t) if !t.is_empty() => {
+                g.insert("gpuPack".into(), json!(t));
+            }
+            _ => {
+                g.shift_remove("gpuPack");
+            }
         }
-        obj(&mut entry).insert(key.to_string(), val);
-        self.set_game_entry(bin_dir, entry)
+        self.write_pub()
     }
 
-    pub fn memo_remove_pub(&mut self, bin_dir: &Path, key: &str) -> PR<()> {
-        let mut entry = self.memo(bin_dir);
-        if let Some(o) = entry.as_object_mut() {
-            o.remove(key);
-        }
-        self.set_game_entry(bin_dir, entry)
+    pub fn memo_frame_source(&self, root: &str) -> String {
+        self.memo(root).get("frameSource").and_then(|v| v.as_str()).unwrap_or("dlss5").to_string()
     }
 
-    pub fn memo_frame_source(&self, bin_dir: &Path) -> Option<String> {
-        self.memo(bin_dir).get("frameSource").and_then(|v| v.as_str()).map(|s| s.to_string())
+    pub fn memo_reshade_proxy(&self, root: &str) -> Option<String> {
+        self.memo(root).get("reshadeProxy").and_then(|v| v.as_str()).map(|s| s.to_string())
     }
 
-    pub fn memo_reshade_proxy(&self, bin_dir: &Path) -> Option<String> {
-        self.memo(bin_dir).get("reshadeProxy").and_then(|v| v.as_str()).map(|s| s.to_string())
-    }
-
-    pub fn memo_preexisting(&self, bin_dir: &Path) -> Option<Vec<String>> {
-        self.memo(bin_dir).get("preexisting").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-    }
 }
 
 fn obj(v: &mut Value) -> &mut Map<String, Value> {
@@ -524,12 +538,14 @@ pub fn ot_restore_signfix(bin_dir: &Path, host: &dyn crate::host::Host) -> PR<()
 
 // ---------- memo proxy helpers ----------
 
-/// `pinProxy` — record the currently installed proxy in the memo.
-pub fn pin_proxy(cfg: &mut MsConfig, bin_dir: &Path, wh: &Wh, dirs: &Dirs) {
-    if let Some(proxy) = wh.installed_proxy(bin_dir, dirs) {
-        let _ = cfg.memo_patch_pub(bin_dir, "reshadeProxy", json!(proxy));
-    } else {
-        let _ = cfg.memo_remove_pub(bin_dir, "reshadeProxy");
+/// `pinProxy` — set memo.reshadeProxy from the installed record, but only
+/// when the memo does not already pin one. Never removes.
+pub fn pin_proxy(cfg: &mut MsConfig, root: &str, wh: &Wh, game_dir: &Path, dirs: &Dirs) {
+    if cfg.memo_reshade_proxy(root).is_some() {
+        return;
+    }
+    if let Some(proxy) = wh.installed_proxy(game_dir, dirs) {
+        let _ = cfg.set_memo(root, &Map::from_iter([(String::from("reshadeProxy"), json!(proxy))]));
     }
 }
 
@@ -553,81 +569,35 @@ impl EnvPackStore {
 }
 
 impl PackStore for EnvPackStore {
-    /// The composite `dlss5` component: module-pack entries (game scope)
-    /// plus runtime/streamline entries synthesized from the shared runtime
-    /// directories (Electron xs/ls stores merged into one component view).
-    fn entries(&self, _component: &str) -> Option<Vec<PackEntry>> {
-        let mut out: Vec<PackEntry> = Vec::new();
-        let mut have_module = false;
+    /// The module's own store view: entries come from the .sppack (or the
+    /// staged mQ directory) — real quality packs carry the runtime/ and
+    /// streamline/ payload entries inside the same dlss5 component.
+    fn entries(&self, component: &str) -> Option<Vec<PackEntry>> {
         if let Some(sp) = &self.module {
             if sp.source == "stage" {
                 if let Some(root) = &sp.stage_path {
-                    if let Some(es) = PackStore::entries(&super::dlss5::DirPackStore { root: root.clone() }, "dlss5") {
-                        out.extend(es);
-                        have_module = true;
-                    }
-                }
-            }
-        }
-        if !have_module {
-            if let Some(pack) = &self.pack {
-                if let Some(es) = PackStore::entries(&SppackStore { pack }, "dlss5") {
-                    out.extend(es);
-                    have_module = true;
-                }
-            }
-        }
-        // drop pack-carried runtime entries: the runtime scope always comes
-        // from the shared runtime dirs, like Electron's separate stores
-        out.retain(|e| e.name.starts_with("game/"));
-        let mut synth = |scope: &str, dir: &Path, names: &[&str]| {
-            for n in names {
-                let f = dir.join(n);
-                if f.is_file() {
-                    if let Some(h) = super::dlss5::ta(&f) {
-                        let size = std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
-                        out.push(PackEntry { name: format!("{}/{}", scope, n), sha256: h, size });
-                    }
-                }
-            }
-        };
-        synth("runtime", &self.runtime_dir, &["libxess_fg.dll", "libxell.dll", "LICENSE.txt", "third-party-programs.txt"]);
-        synth("streamline", &self.streamline_dir, &["nvngx_dlssg.dll", "sl.interposer.dll", "sl.common.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll"]);
-        if out.is_empty() {
-            None
-        } else {
-            Some(out)
-        }
-    }
-
-    fn extract(&self, _component: &str, name: &str, dest: &Path) -> PR<()> {
-        if let Some(rest) = name.strip_prefix("runtime/") {
-            let src = super::dlss5::j(&self.runtime_dir, rest)?;
-            if !src.is_file() {
-                let (zh, en) = missing_payload_texts("runtime");
-                return Err(P::new("missing-payload", zh, en));
-            }
-            return super::dlss5::be(&src, dest, None);
-        }
-        if let Some(rest) = name.strip_prefix("streamline/") {
-            let src = super::dlss5::j(&self.streamline_dir, rest)?;
-            if !src.is_file() {
-                let (zh, en) = missing_payload_texts("streamline");
-                return Err(P::new("missing-payload", zh, en));
-            }
-            return super::dlss5::be(&src, dest, None);
-        }
-        if let Some(sp) = &self.module {
-            if sp.source == "stage" {
-                if let Some(root) = &sp.stage_path {
-                    return PackStore::extract(&super::dlss5::DirPackStore { root: root.clone() }, "dlss5", name, dest);
+                    return PackStore::entries(&super::dlss5::DirPackStore { root: root.clone() }, component);
                 }
             }
         }
         if let Some(pack) = &self.pack {
-            return PackStore::extract(&SppackStore { pack }, "dlss5", name, dest);
+            return PackStore::entries(&SppackStore { pack }, component);
         }
-        let (zh, en) = missing_payload_texts("dlss5");
+        None
+    }
+
+    fn extract(&self, component: &str, name: &str, dest: &Path) -> PR<()> {
+        if let Some(sp) = &self.module {
+            if sp.source == "stage" {
+                if let Some(root) = &sp.stage_path {
+                    return PackStore::extract(&super::dlss5::DirPackStore { root: root.clone() }, component, name, dest);
+                }
+            }
+        }
+        if let Some(pack) = &self.pack {
+            return PackStore::extract(&SppackStore { pack }, component, name, dest);
+        }
+        let (zh, en) = missing_payload_texts(component);
         Err(P::new("missing-payload", zh, en))
     }
 }

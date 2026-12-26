@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn translate_base() -> String {
-    std::env::var("SILVERNIA_TRANSLATE_BASE").unwrap_or_else(|_| "https://translate.googleapis.com/translate_a/single?client=gtx&tl=vi&dt=t".to_string())
+    crate::testenv::var("SILVERNIA_TRANSLATE_BASE").unwrap_or_else(|| "https://translate.googleapis.com/translate_a/single?client=gtx&tl=vi&dt=t".to_string())
 }
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SilverniaLauncher/1.7.6.2";
 
@@ -1182,7 +1182,7 @@ pub fn download_workshop_mod(
         .ok_or_else(|| "No public GameBanana download link found for this mod.".to_string())?;
 
     let agent = build_agent(600);
-    let gb_api = std::env::var("SILVERNIA_GB_API_BASE").unwrap_or_else(|_| "https://gamebanana.com/apiv11".to_string());
+    let gb_api = crate::testenv::var("SILVERNIA_GB_API_BASE").unwrap_or_else(|| "https://gamebanana.com/apiv11".to_string());
     let profile_url = format!("{}/Mod/{}/ProfilePage", gb_api, gb_id);
     let mut resp = agent
         .get(&profile_url)
@@ -1284,7 +1284,7 @@ fn unix_ts_to_iso(ts: i64) -> String {
 
 fn fetch_gamebanana_catalog() -> Result<Vec<serde_json::Value>, String> {
     let agent = build_agent(20);
-    let gb_api = std::env::var("SILVERNIA_GB_API_BASE").unwrap_or_else(|_| "https://gamebanana.com/apiv11".to_string());
+    let gb_api = crate::testenv::var("SILVERNIA_GB_API_BASE").unwrap_or_else(|| "https://gamebanana.com/apiv11".to_string());
     let mut out: Vec<serde_json::Value> = Vec::new();
     for page in 1..=4 {
         let url = format!(
@@ -1446,7 +1446,7 @@ fn fetch_nexus_catalog() -> Result<Vec<serde_json::Value>, String> {
         "query": "query { mods(filter: { gameDomainName: { value: \"silverpalace\", op: EQUALS } }, count: 80, sort: { updatedAt: { direction: DESC } }) { totalCount nodes { modId name summary description version author pictureUrl thumbnailUrl downloads updatedAt createdAt fileSize modCategory { name } } } }"
     });
     let mut resp = agent
-        .post(&std::env::var("SILVERNIA_NEXUS_GRAPHQL").unwrap_or_else(|_| "https://api.nexusmods.com/v2/graphql".to_string()))
+        .post(&crate::testenv::var("SILVERNIA_NEXUS_GRAPHQL").unwrap_or_else(|| "https://api.nexusmods.com/v2/graphql".to_string()))
         .header("Content-Type", "application/json")
         .send_json(&body)
         .map_err(|e| format!("Nexus GraphQL failed: {}", e))?;
@@ -1631,7 +1631,7 @@ pub fn download_nexus_mod(
         return Err("NEXUS_KEY_REQUIRED".into());
     }
     let agent = build_agent(120);
-    let nexus_api = std::env::var("SILVERNIA_NEXUS_API_BASE").unwrap_or_else(|_| "https://api.nexusmods.com/v1".to_string());
+    let nexus_api = crate::testenv::var("SILVERNIA_NEXUS_API_BASE").unwrap_or_else(|| "https://api.nexusmods.com/v1".to_string());
     let files_url = format!(
         "{}/games/silverpalace/mods/{}/files.json",
         nexus_api, nexus_mod_id
