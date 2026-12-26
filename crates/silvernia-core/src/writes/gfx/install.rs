@@ -532,8 +532,13 @@ pub fn restore_locked(ctx: &InstallCtx, events: &Events, opts: &RestoreOpts) -> 
     if opts.deep_clean || d {
         let protected: Vec<String> = cfg.memo_preexisting(&root).unwrap_or_default();
         for h in super::orch::oq_scan(&i, &preserved_before, l, &protected) {
-            let _ = ctx.host.trash(&h);
-            cleaned.push(h);
+            // deviation (allowed): a failed trash is NOT counted as cleaned —
+            // it is reported as remaining instead of disappearing silently.
+            if ctx.host.trash(&h).is_ok() {
+                cleaned.push(h);
+            } else {
+                problems.push(format!("无法移入回收站（仍在原处）：{}", h.to_string_lossy()));
+            }
         }
     }
     if opts.perfect || d {
@@ -541,16 +546,22 @@ pub fn restore_locked(ctx: &InstallCtx, events: &Events, opts: &RestoreOpts) -> 
             for n in ["dxgi.dll", "d3d12.dll"] {
                 let u = i.join(n);
                 if u.exists() {
-                    let _ = ctx.host.trash(&u);
-                    cleaned.push(u);
+                    if ctx.host.trash(&u).is_ok() {
+                        cleaned.push(u);
+                    } else {
+                        problems.push(format!("无法移入回收站（仍在原处）：{}", u.to_string_lossy()));
+                    }
                 }
             }
         }
         let reshade_left = ["dxgi.dll", "d3d12.dll"].iter().any(|n| i.join(n).exists());
         for p in qq_scan(&i, reshade_left, ".sp-toolbox-operation.lock") {
             if !cleaned.iter().any(|c| c == &p) {
-                let _ = ctx.host.trash(&p);
-                cleaned.push(p);
+                if ctx.host.trash(&p).is_ok() {
+                    cleaned.push(p);
+                } else {
+                    problems.push(format!("无法移入回收站（仍在原处）：{}", p.to_string_lossy()));
+                }
             }
         }
         let _ = cfg.set_memo(&root, &Map::from_iter([(String::from("preexisting"), Value::Null)]));

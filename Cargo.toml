@@ -48,6 +48,10 @@ windows = { version = "0.58", features = [
     "Win32_Security",
 ] }
 
+[features]
+default = []
+testing = ["silvernia-core/testing"]
+
 [profile.release]
 opt-level = "z"
 lto = "thin"

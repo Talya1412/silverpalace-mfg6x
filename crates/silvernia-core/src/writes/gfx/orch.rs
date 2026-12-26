@@ -117,7 +117,17 @@ impl MsConfig {
         if let Some(p) = self.path.parent() {
             let _ = std::fs::create_dir_all(p);
         }
-        super::dlss5::za(&self.path, &self.data)
+        super::dlss5::za(&self.path, &self.data)?;
+        // Electron od.save(): after every successful save, mirror the same
+        // config into config.lastgood.json whenever gameExe is non-empty
+        // (the rolling backup auto-repair restores from). Errors swallowed.
+        let has_game = self.data.get("gameExe").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false);
+        if has_game {
+            if let Some(dir) = self.path.parent() {
+                let _ = super::dlss5::za(&dir.join("config.lastgood.json"), &self.data);
+            }
+        }
+        Ok(())
     }
 
     pub fn gpu_pack(&self) -> Option<String> {
@@ -627,10 +637,12 @@ impl Events {
         (self.progress)(json!({"task":task,"done":0,"total":0}));
     }
     pub fn log(&self, zh: &str, en: &str) {
-        (self.log)(json!({"zh":zh,"en":en}));
+        self.log_fmt(zh.to_string(), en.to_string());
     }
     pub fn log_fmt(&self, zh: String, en: String) {
-        (self.log)(json!({"zh":zh,"en":en}));
+        // Electron emits {time: new Date().toISOString(), text: {zh, en}}
+        let time = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        (self.log)(json!({"time": time, "text": {"zh": zh, "en": en}}));
     }
 }
 

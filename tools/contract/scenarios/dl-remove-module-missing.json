@@ -1,0 +1,8 @@
+{
+ "name": "dl-remove-module-missing",
+ "channel": "sp:toolbox:remove-module",
+ "args": "quality-rtx2040",
+ "fixtureServer": {
+  "port": 8471
+ }
+}

@@ -1,0 +1,14 @@
+{
+ "name": "dl-download-module-again",
+ "channel": "sp:toolbox:download-module",
+ "args": "quality-rtx2040",
+ "fixtureServer": {
+  "port": 8471
+ },
+ "pre": [
+  {
+   "channel": "sp:toolbox:download-module",
+   "args": "quality-rtx2040"
+  }
+ ]
+}

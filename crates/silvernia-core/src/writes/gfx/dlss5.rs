@@ -586,7 +586,9 @@ pub fn zt(record_path: &Path, dirs: &Dirs) -> PR<Record> {
             return Err(P::new("state", "安装记录编号重复。", "Mã tệp cài đặt không hợp lệ hoặc bị trùng."));
         }
         if f.keep {
-            if !zn(&f.scope) || f.before.is_some() || !f.backup.is_empty() {
+            // Electron: `if(!zn(o.scope)||o.before!==o.sha256||o.backup)` —
+            // keep entries MUST carry before equal to their own sha256.
+            if !zn(&f.scope) || f.before.as_deref() != Some(f.sha256.as_str()) || !f.backup.is_empty() {
                 return Err(P::new("state", "共享运行库记录无效。", "Bản ghi thư viện dùng chung không hợp lệ."));
             }
         } else {
@@ -883,7 +885,9 @@ impl<'a> Wh<'a> {
                     scope,
                     name,
                     sha256: d.sha256.clone(),
-                    before: if shared_same { None } else { before.clone() },
+                    // keep entries carry before == sha256 (the pre-existing file
+                    // is byte-identical); zt rejects anything else.
+                    before: if shared_same { Some(d.sha256.clone()) } else { before.clone() },
                     backup: if before.is_some() && !shared_same { format!("{}.bak", id) } else { String::new() },
                     keep: shared_same,
                     extra: Map::new(),

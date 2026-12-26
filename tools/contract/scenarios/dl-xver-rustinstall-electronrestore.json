@@ -1,0 +1,37 @@
+{
+ "fixtureServer": {
+  "port": 8471
+ },
+ "pre": [
+  {
+   "channel": "sp:toolbox:install"
+  }
+ ],
+ "name": "dl-xver-rustinstall-electronrestore",
+ "channel": "sp:toolbox:restore",
+ "args": {
+  "deepClean": false,
+  "removeRuntime": false
+ },
+ "seedGameDelete": [
+  "SilverPalace/Binaries/Win64/d3d12.dll",
+  "SilverPalace/Binaries/Win64/dxgi.dll",
+  "SilverPalace/Binaries/Win64/ReShade.ini",
+  "SilverPalace/Binaries/Win64/ReShade.log",
+  "SilverPalace/Binaries/Win64/ReShade.ini.v12-backup",
+  "SilverPalace/Binaries/Win64/sp-dlss5-install.json",
+  "SilverPalace/Binaries/Win64/.sp-dlss5",
+  "SilverPalace/Binaries/Win64/DLSS5-XeFG-ReShade",
+  "SilverPalace/Binaries/Win64/dlss5-nr-runtime",
+  "SilverPalace/Binaries/Win64/fgstats",
+  "SilverPalace/Binaries/Win64/dlss5-nr-crash-20261223-220734.txt",
+  "SilverPalace/Binaries/Win64/dlss5-nr-crash-20261224-000800.txt"
+ ],
+ "crossCopy": {
+  "from": "tauri",
+  "rels": [
+   "game"
+  ],
+  "withConfig": true
+ }
+}

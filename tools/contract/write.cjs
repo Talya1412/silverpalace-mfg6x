@@ -323,6 +323,14 @@ async function main() {
       else fs.writeFileSync(fp, val.text || '', 'utf8');
     };
     for (const sf of (SC.seedProfile || [])) seedRoot(sf.rel, sf, path.join(copy, 'profile'));
+    for (const rel of (SC.seedGameDelete || [])) {
+      // deletion seeds: remove fixture files so scenarios can start from a
+      // cleaner state than the shipped fixture (rels use '/' separators)
+      for (const sub of fs.readdirSync(path.join(copy, 'game')).filter((d) => fs.existsSync(path.join(copy, 'game', d, 'SilverPalace')))) {
+        rimraf(path.join(copy, 'game', sub, rel.split('/').join(path.sep)));
+      }
+      rimraf(path.join(copy, 'game', rel.split('/').join(path.sep)));
+    }
     for (const sf of (SC.seedGame || [])) {
       // game root = the single "<copy>/game/<something>" dir holding SilverPalace
       const gp = path.join(copy, 'game');
@@ -419,6 +427,10 @@ async function main() {
     fixtureServerEnv.SILVERNIA_NEXUS_API_BASE = `http://127.0.0.1:${fsPort}/nexus`;
     fixtureServerEnv.SILVERNIA_TRANSLATE_BASE = `http://127.0.0.1:${fsPort}/translate`;
     fixtureServerEnv.SILVERNIA_DL_EXTRA_HOSTS = '127.0.0.1';
+    fixtureServerEnv.SILVERNIA_SP_UPDATE_BASE = `http://127.0.0.1:${fsPort}/sp/`;
+    try {
+      fixtureServerEnv.SILVERNIA_SP_UPDATE_PUBKEY = JSON.parse(fs.readFileSync(path.join(__dirname, 'testkey.json'), 'utf8')).publicKey;
+    } catch {}
   }
 
   const env1 = { ...process.env };
@@ -466,9 +478,15 @@ async function main() {
       if (api && typeof api.onModsChanged === "function") {
         api.onModsChanged((payload) => window.__spEvents.push({ channel: "sp:toolbox:on-mods-changed", payload }));
       }
+      if (api && typeof api.onProgress === "function") {
+        api.onProgress((payload) => window.__spEvents.push({ channel: "sp:toolbox:on-progress", payload }));
+      }
+      if (api && typeof api.onLog === "function") {
+        api.onLog((payload) => window.__spEvents.push({ channel: "sp:toolbox:on-log", payload }));
+      }
     } catch (e) {}
     if (window.__TAURI__ && window.__TAURI__.event) {
-      for (const ch of ['silver:mod-queue-applied', 'sp:toolbox:on-mods-changed']) {
+      for (const ch of ['silver:mod-queue-applied', 'sp:toolbox:on-mods-changed', 'sp:toolbox:on-progress', 'sp:toolbox:on-log']) {
         window.__TAURI__.event.listen(ch, (ev) => window.__spEvents.push({ channel: ch, payload: ev.payload }));
       }
     }
@@ -587,7 +605,13 @@ async function main() {
             "sp:toolbox:install-mfg6x": ["silver", "installMfg6x"],
             "sp:toolbox:uninstall-mfg6x": ["silver", "uninstallMfg6x"],
             "sp:toolbox:select-gpu-pack": ["silver", "selectGpuPack"],
-            "sp:toolbox:relaunch-admin": ["silver", "relaunchAsAdmin"]
+            "sp:toolbox:relaunch-admin": ["silver", "relaunchAsAdmin"],
+            "sp:toolbox:download-module": ["silver", "downloadModule"],
+            "sp:toolbox:import-module": ["silver", "importModule"],
+            "sp:toolbox:browse-module": ["silver", "browseModule"],
+            "sp:toolbox:remove-module": ["silver", "removeModule"],
+            "sp:toolbox:open-module-netdisk": ["silver", "openModuleNetdisk"],
+            "sp:toolbox:cancel": ["silver", "cancel"]
           };
           const entry = MAP[channel];
           if (!entry) throw new Error("no method mapping for " + channel);
@@ -631,7 +655,14 @@ async function main() {
           "silver:extra-mods-delete": ["silver", "extraModsDelete"],
           "silver:mod-queue-remove": ["silver", "modQueueRemove"],
           "silver:mod-queue-flush": ["silver", "modQueueFlush"],
-          "sp:toolbox:mods": ["silver", "mods"]
+          "sp:toolbox:mods": ["silver", "mods"],
+          "sp:toolbox:install": ["silver", "install"],
+          "sp:toolbox:recover": ["silver", "recover"],
+          "sp:toolbox:restore": ["silver", "restore"],
+          "sp:toolbox:download-module": ["silver", "downloadModule"],
+          "sp:toolbox:import-module": ["silver", "importModule"],
+          "sp:toolbox:remove-module": ["silver", "removeModule"],
+          "sp:toolbox:select-gpu-pack": ["silver", "selectGpuPack"]
         };
         const e2 = MAP[channel];
         if (!e2) throw new Error('pre: no mapping ' + channel);
@@ -644,6 +675,46 @@ async function main() {
   await runPre(side1.page, c1);
   await runPre(side2.page, c2);
   await new Promise((r) => setTimeout(r, 1000));
+
+  // cross-version copy: after pre-invocations, clone one side's fixture subtrees
+  // over the other so the measured invocation runs on state produced by the
+  // OTHER implementation (e.g. tauri-installed game tree restored by electron).
+  if (SC.crossCopy) {
+    const src = SC.crossCopy.from === 'tauri' ? c2 : c1;
+    const dst = SC.crossCopy.from === 'tauri' ? c1 : c2;
+    for (const rel of SC.crossCopy.rels || ['game']) {
+      const sroot = path.join(src, rel);
+      const droot = path.join(dst, rel);
+      rimraf(droot);
+      copyDir(sroot, droot);
+    }
+    // config carry-over: the install memo lives in profile/silver/config.json
+    // keyed by the game root path — copy it with every source-side path string
+    // rewritten to the destination copy so memo lookups hit.
+    if (SC.crossCopy.withConfig) {
+      const cfgRel = path.join('profile', 'silver', 'config.json');
+      try {
+        let text = fs.readFileSync(path.join(src, cfgRel), 'utf8');
+        const variants = (x) => {
+          const fwd = x.split(String.fromCharCode(92)).join("/");
+          const out = new Set([x, fwd, x.toLowerCase(), fwd.toLowerCase()]);
+          const bs2 = fwd.split("/").join(String.fromCharCode(92) + String.fromCharCode(92));
+          out.add(bs2); out.add(bs2.toLowerCase());
+          return [...out];
+        };
+        const pairs = [];
+        const sv = variants(src), dv = variants(dst);
+        for (let i = 0; i < sv.length && i < dv.length; i++) {
+          if (sv[i] !== dv[i]) pairs.push([sv[i], dv[i]]);
+        }
+        for (const [a, b] of pairs) text = text.split(a).join(b);
+        fs.writeFileSync(path.join(dst, cfgRel), text);
+        // lastgood mirrors config on save
+        try { fs.writeFileSync(path.join(dst, 'profile', 'silver', 'config.lastgood.json'), text); } catch {}
+      } catch (e) { log('crossCopy config carry failed', String(e)); }
+    }
+    log('crossCopy applied', SC.crossCopy.from, (SC.crossCopy.rels || ['game']).join(','));
+  }
 
   // snapshot the pre-invoke trees (after app startup settles)
   await new Promise((r) => setTimeout(r, 1500));

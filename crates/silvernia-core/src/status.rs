@@ -574,6 +574,32 @@ pub fn toolbox_status(ctx: &Ctx, silver: bool) -> Value {
 
     a.insert("running".into(), json!(running));
     a.insert("dlss5".into(), json!(dlss5.clone()));
+    if silver && dlss5 == "installed" {
+        // `outdated` — live comparison of the install record against the active
+        // quality pack, exactly like Electron's status. Any pack/record error
+        // means "cannot tell" -> false (Electron's read path catches the same).
+        let paths = crate::writes::gfx::orch::GfxPaths::for_user_data(&ctx.user_data);
+        let reg = paths.registry();
+        let detected = gpu.tier.as_deref();
+        let active = crate::writes::gfx::modules::active_tier(&reg, tier.as_deref(), detected).map(|s| s.to_string()).or_else(|| detected.map(|s| s.to_string()));
+        if let Some(t) = active {
+            if let Ok(store) = crate::writes::gfx::orch::EnvPackStore::load(reg, paths.runtime_dir.clone(), paths.streamline_dir.clone(), &t) {
+                let memo_proxy = read_memo(ctx, &root).get("reshadeProxy").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let proxy = memo_proxy.unwrap_or_else(|| "d3d12.dll".into());
+                let wh = crate::writes::gfx::dlss5::Wh {
+                    store: &store,
+                    profile: crate::writes::gfx::settings::pt(Some(&t)),
+                    proxy,
+                };
+                let runtime = paths.runtime_dir.clone();
+                let streamline = paths.streamline_dir.clone();
+                let dirs = crate::writes::gfx::dlss5::Dirs { game_dir: &bin, runtime_dir: &runtime, streamline_dir: Some(&streamline) };
+                if let Ok(o) = wh.outdated(&bin, &dirs) {
+                    a.insert("outdated".into(), json!(o));
+                }
+            }
+        }
+    }
     let frame_source = memo.get("frameSource").and_then(|v| v.as_str()).unwrap_or(if silver { "dlss5" } else { "optiscaler" }).to_string();
     a.insert("frameSource".into(), json!(frame_source));
     if silver {
@@ -733,9 +759,13 @@ pub fn installed_proxy(bin_dir: &Path) -> Option<String> {
 }
 
 fn list_modules(ctx: &Ctx) -> Vec<Value> {
+    let dir = modules_dir(ctx);
     installed_quality_packs(ctx)
         .into_iter()
-        .map(|(id, version)| json!({"id": id, "version": version, "source": "installed"}))
+        .map(|(id, version)| {
+            let size = std::fs::metadata(dir.join(format!("{}.sppack", id))).map(|m| m.len() as i64).unwrap_or(0);
+            json!({"id": id, "version": version, "source": "installed", "size": size})
+        })
         .collect()
 }
 

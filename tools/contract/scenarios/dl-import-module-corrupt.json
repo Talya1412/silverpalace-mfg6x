@@ -1,0 +1,11 @@
+{
+ "name": "dl-import-module-corrupt",
+ "channel": "sp:toolbox:import-module",
+ "args": "copy://profile/incoming/bad.sppack",
+ "seedProfile": [
+  {
+   "rel": "incoming/bad.sppack",
+   "text": "NOT A PACK AT ALL"
+  }
+ ]
+}

@@ -1,0 +1,11 @@
+{
+ "name": "dl-restore-production",
+ "channel": "sp:toolbox:restore",
+ "args": {
+  "deepClean": false,
+  "removeRuntime": false
+ },
+ "fixtureServer": {
+  "port": 8471
+ }
+}
